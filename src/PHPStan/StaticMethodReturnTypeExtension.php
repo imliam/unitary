@@ -36,16 +36,7 @@ final class StaticMethodReturnTypeExtension implements DynamicStaticMethodReturn
 
     public function getTypeFromStaticMethodCall(MethodReflection $methodReflection, StaticCall $methodCall, Scope $scope): ?Type
     {
-        $method = $methodReflection->getName();
-
-        if ($method === 'unit') {
-            $args = $methodCall->getArgs();
-            $unit = isset($args[0]) ? UnitTypes::unitArgument($scope->getType($args[0]->value)) : null;
-
-            return $unit === null ? null : UnitTypes::unitType($unit);
-        }
-
-        return ConversionCall::analyse(self::operation($this->class, $method), $methodCall->getArgs(), $scope)[0];
+        return ConversionCall::analyse(self::operation($this->class, $methodReflection->getName()), $methodCall->getArgs(), $scope)[0];
     }
 
     /** Maps a static method onto the ConversionCall operation it performs. */

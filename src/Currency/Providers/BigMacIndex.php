@@ -41,14 +41,14 @@ final class BigMacIndex extends RateTableProvider
         return 'The Economist Big Mac index';
     }
 
-    protected function cacheKey(): string
+    protected function cacheIdentity(): array
     {
-        return parent::cacheKey().($this->date === null ? '' : '_'.$this->date->format('Ymd'));
+        return ['url' => $this->url, 'date' => $this->date?->format('Y-m-d')];
     }
 
     protected function fetch(): RateTable
     {
-        $surveys = $this->surveys($this->http->get($this->url));
+        $surveys = $this->surveys($this->request($this->url));
         $date = $this->surveyDate(array_keys($surveys));
         $prices = $surveys[$date];
 
@@ -59,7 +59,7 @@ final class BigMacIndex extends RateTableProvider
             $rates[$code] = $price->dividedBy($usPrice);
         }
 
-        return new RateTable(Currency::USD, $rates, new DateTimeImmutable($date), $this->name());
+        return new RateTable(Currency::USD, $rates, RateTable::date($date), $this->name());
     }
 
     /**
@@ -74,6 +74,8 @@ final class BigMacIndex extends RateTableProvider
         $dateColumn = array_search('date', $header, true);
         $codeColumn = array_search('currency_code', $header, true);
         $priceColumn = array_search('local_price', $header, true);
+        $countryColumn = array_search('iso_a3', $header, true);
+        $nameColumn = array_search('name', $header, true);
 
         if ($dateColumn === false || $codeColumn === false || $priceColumn === false) {
             throw ExchangeRateUnavailableException::fetchFailed($this->name(), 'unexpected CSV format');
@@ -85,14 +87,26 @@ final class BigMacIndex extends RateTableProvider
             $row = str_getcsv($line, ',', '"', '');
             $date = (string) ($row[$dateColumn] ?? '');
             $currency = Currency::tryFrom((string) ($row[$codeColumn] ?? ''));
-            $price = (string) ($row[$priceColumn] ?? '');
+            $price = RateTable::positive($row[$priceColumn] ?? null);
 
-            if ($currency === null || ! preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) || ! is_numeric($price) || (float) $price <= 0) {
+            if ($currency === null || $price === null || ! preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) || RateTable::date($date) === null) {
                 continue;
             }
 
-            // Keep the first row per currency (e.g. "Euro area" rather than individual euro countries).
-            $surveys[$date][$currency->value] ??= BigRational::of($price);
+            // Several countries can share a currency: the euro is priced for the
+            // euro area as a whole, and also for members like Croatia that joined
+            // later. Use the euro area's row wherever it appears; otherwise the
+            // first row for the currency.
+            $isEuroArea = $currency === Currency::EUR && (
+                ($countryColumn !== false && ($row[$countryColumn] ?? null) === 'EUZ')
+                || ($nameColumn !== false && strcasecmp((string) ($row[$nameColumn] ?? ''), 'Euro area') === 0)
+            );
+
+            if (! $isEuroArea && isset($surveys[$date][$currency->value])) {
+                continue;
+            }
+
+            $surveys[$date][$currency->value] = $price;
         }
 
         if ($surveys === []) {

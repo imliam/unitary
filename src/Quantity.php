@@ -7,15 +7,18 @@ namespace Unitary;
 use Brick\Math\BigDecimal;
 use Brick\Math\BigNumber;
 use Brick\Math\BigRational;
+use Brick\Math\Exception\MathException;
 use Brick\Math\Exception\RoundingNecessaryException;
 use Brick\Math\RoundingMode;
 use Closure;
 use DateTimeInterface;
-use InvalidArgumentException;
 use JsonSerializable;
 use Stringable;
 use Unitary\Currency\Currency;
+use Unitary\Exceptions\ArithmeticException;
 use Unitary\Exceptions\IncompatibleUnitsException;
+use Unitary\Exceptions\InvalidArgumentException;
+use Unitary\Exceptions\UnitaryException;
 use Unitary\Formatting\UnitNames;
 use Unitary\Parsing\NumberParser;
 use Unitary\Preferences\UnitPreferences;
@@ -232,10 +235,22 @@ final readonly class Quantity implements JsonSerializable, Stringable
      */
     public function mapped(Closure $conversion, Unit $unit, Converter $converter): self
     {
-        $value = $conversion($this->value);
-        $uncertainty = $this->uncertainty === null
-            ? null
-            : $conversion($this->value->plus($this->uncertainty))->minus($value)->abs();
+        $value = ArithmeticException::guard(fn () => $conversion($this->value));
+        $uncertainty = null;
+
+        if ($this->uncertainty !== null) {
+            // Non-linear conversions (mpg ↔ L/100km, dB) stretch one side more than the
+            // other, so take the wider of the two.
+            foreach ([$this->value->plus($this->uncertainty), $this->value->minus($this->uncertainty)] as $edge) {
+                try {
+                    $spread = $conversion($edge)->minus($value)->abs();
+                } catch (UnitaryException|MathException|\InvalidArgumentException) {
+                    continue;
+                }
+
+                $uncertainty = $uncertainty === null || $spread->isGreaterThan($uncertainty) ? $spread : $uncertainty;
+            }
+        }
 
         return new self($value, $unit, $converter, $uncertainty, $this->significantFigures);
     }
@@ -318,7 +333,15 @@ final readonly class Quantity implements JsonSerializable, Stringable
         if (! $that instanceof self) {
             $divisor = NumberParser::parse($that);
 
+            if ($divisor->isZero()) {
+                throw ArithmeticException::divisionByZero();
+            }
+
             return $this->derive($this->value->dividedBy($divisor), $this->unit, $this->uncertainty?->dividedBy($divisor->abs()));
+        }
+
+        if ($that->value->isZero()) {
+            throw ArithmeticException::divisionByZero();
         }
 
         [$value, $unit, $scale] = $this->combine($that, -1);
@@ -337,6 +360,10 @@ final readonly class Quantity implements JsonSerializable, Stringable
      */
     public function power(int $exponent): self
     {
+        if ($exponent < 0 && $this->value->isZero()) {
+            throw ArithmeticException::divisionByZero();
+        }
+
         $unit = $this->converter()->units()->canonical(CompoundUnit::power($this->unit, $exponent));
         $value = Exact::power($this->value, $exponent);
 
@@ -526,6 +553,11 @@ final readonly class Quantity implements JsonSerializable, Stringable
         }
 
         if ($currency !== null && $this->uncertainty === null) {
+            // With a locale, the symbol goes where that locale puts it: "£23.00" in en, "23,00 £" in de.
+            if ($locale !== null && ($affixes = self::currencyAffixes($locale, $currency, $decimal->isNegative())) !== null) {
+                return $affixes[0].ltrim($number, '-').$affixes[1];
+            }
+
             $symbol = $currency->displaySymbol();
 
             // "£23.00", "-US$5.00" but "23.00 zł", "23.00 CHF".
@@ -661,11 +693,51 @@ final readonly class Quantity implements JsonSerializable, Stringable
             return ['.', ','];
         }
 
-        $formatter = new \NumberFormatter($locale, \NumberFormatter::DECIMAL);
-        return [
+        /** @var array<string, array{string, string}> $cache */
+        static $cache = [];
+
+        if (isset($cache[$locale])) {
+            return $cache[$locale];
+        }
+
+        try {
+            $formatter = new \NumberFormatter($locale, \NumberFormatter::DECIMAL);
+        } catch (\ValueError $e) {
+            throw new InvalidArgumentException(sprintf('"%s" is not a valid locale', $locale), previous: $e);
+        }
+
+        return $cache[$locale] = [
             $formatter->getSymbol(\NumberFormatter::DECIMAL_SEPARATOR_SYMBOL),
             $formatter->getSymbol(\NumberFormatter::GROUPING_SEPARATOR_SYMBOL),
         ];
+    }
+
+    /**
+     * What a locale writes before and after a currency amount, sign included:
+     * ["-£", ""] in en, ["-", " £"] in de, ["£ -", ""] in nl.
+     *
+     * @return array{string, string}|null
+     */
+    private static function currencyAffixes(string $locale, Currency $currency, bool $negative): ?array
+    {
+        if (! class_exists(\NumberFormatter::class)) {
+            return null;
+        }
+
+        /** @var array<string, array{string, string}|null> $cache */
+        static $cache = [];
+
+        return $cache[$locale.'|'.$currency->value.'|'.($negative ? '-' : '+')] ??= (static function () use ($locale, $currency, $negative): ?array {
+            try {
+                $formatted = (new \NumberFormatter($locale, \NumberFormatter::CURRENCY))->formatCurrency($negative ? -1 : 1, $currency->value);
+            } catch (\ValueError) {
+                return null;
+            }
+
+            return is_string($formatted) && preg_match('/^(\D*)\p{Nd}(?:.*\p{Nd})?(\D*)$/u', $formatted, $matches)
+                ? [$matches[1], $matches[2]]
+                : null;
+        })();
     }
 
     private static function group(BigDecimal $decimal, string $decimalPoint, string $thousandsSeparator): string
@@ -774,7 +846,8 @@ final readonly class Quantity implements JsonSerializable, Stringable
         return $a === null ? $b : ($b === null ? $a : $a->plus($b));
     }
 
-    private function converter(): Converter
+    /** The converter this quantity uses for conversions and unit lookups. */
+    public function converter(): Converter
     {
         return $this->converter ?? Unitary::converter();
     }

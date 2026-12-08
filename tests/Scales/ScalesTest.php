@@ -26,8 +26,9 @@ it('converts freeform scale inputs', function (string $source, string $target, s
     ['A4', 'inches', '8.27 × 11.69 in'],
     ['Letter', 'mm', '215.9 × 279.4 mm'],
     ['A0', 'm²', '0.999949 m²'],
-    ['12 AWG', 'mm', '2.052525388493947616 mm'],
-    ['10 AWG', 'mm²', '5.261154954510373 mm²'],
+    // ASTM B258: 0.127 mm × 92^((36 − 12)/39) = 2.05252538849395 mm, to a float's 15 significant figures.
+    ['12 AWG', 'mm', '2.05252538849395 mm'],
+    ['10 AWG', 'mm²', '5.26115495451036 mm²'],
     ['2.6 mm', 'AWG', '10 AWG'],
     ['gas mark 4', '°F', '350 °F'],
     ['200 °C', 'gas mark', 'Gas mark 6'],

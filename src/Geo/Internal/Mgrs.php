@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Unitary\Geo\Internal;
 
-use InvalidArgumentException;
+use Unitary\Exceptions\InvalidArgumentException;
 
 /**
  * Military Grid Reference System (NGA), built on UTM. Polar UPS regions are not supported.

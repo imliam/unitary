@@ -120,6 +120,11 @@ final class NumberWords
             $text,
         );
 
+        // The currency pattern is long and slow, so only use it when there's a "k" or "m" to expand.
+        if (! preg_match('/\d[kKmM](?![\p{L}\d])/u', $text)) {
+            return $text;
+        }
+
         [$prefixes, $suffixes] = self::currencyPatterns();
 
         return (string) preg_replace_callback(

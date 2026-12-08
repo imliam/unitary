@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Unitary\Exceptions\InvalidArgumentException;
 use Unitary\Exceptions\ParseException;
 use Unitary\Quantity;
 use Unitary\Scales\RingSize;
@@ -40,4 +41,15 @@ it('rejects mismatched notation', function () {
     expect(fn () => RingSize::of(7, 'UK'))->toThrow(ParseException::class)
         ->and(fn () => RingSize::of('N', 'US'))->toThrow(ParseException::class)
         ->and(fn () => RingSize::of('large'))->toThrow(ParseException::class);
+});
+
+it('explains when a ring size has no UK letter', function () {
+    // US 16: (0.458 + 16 × 0.032) in = 24.638 mm across, 77.4 mm around, past UK Z (37.5 + 25 × 1.25 = 68.75 mm).
+    expect(fn () => RingSize::of(16, 'US')->to('UK'))
+        ->toThrow(InvalidArgumentException::class, 'US 16 has no UK equivalent: UK ring sizes run from A to Z');
+});
+
+it('rejects negative ring sizes', function () {
+    expect(fn () => RingSize::of(-1, 'US'))->toThrow(ParseException::class, 'US sizes start at 0')
+        ->and(fn () => RingSize::of(0, 'ISO'))->toThrow(ParseException::class);
 });

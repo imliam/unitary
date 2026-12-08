@@ -22,7 +22,9 @@ use Unitary\Unitary;
  *
  * The value column holds the amount in the dimension's base unit (kilograms,
  * meters, kelvin...), so ordering and filtering are correct even when rows use
- * different units. Currencies are stored as-is, since they have no fixed base.
+ * different units. Currencies are stored as-is, since they have no fixed base,
+ * so currency columns (and columns without a dimension) can't be queried with
+ * HasQuantities; see whyNotComparable().
  *
  * @implements CastsAttributes<Quantity, Quantity|string>
  */
@@ -80,6 +82,20 @@ final class QuantityWithUnitCast implements CastsAttributes, QuantityStorage
             $this->valueColumn($key) => $this->base($quantity),
             $this->unitColumn($key) => $quantity->unit()->symbol(),
         ];
+    }
+
+    /**
+     * Why the value column can't be compared across rows, or null when it can.
+     *
+     * @internal
+     */
+    public function whyNotComparable(): ?string
+    {
+        return match ($this->dimension) {
+            null => 'it has no dimension, so rows may hold different kinds of quantity (kilograms and meters)',
+            Dimension::Currency => 'currencies are stored as raw amounts in their own currency, and exchange rates change',
+            default => null,
+        };
     }
 
     public function valueColumn(string $attribute): string

@@ -9,6 +9,7 @@ use PHPStan\Type\Generic\GenericObjectType;
 use PHPStan\Type\ObjectType;
 use PHPStan\Type\Type;
 use Throwable;
+use Unitary\CompoundUnit;
 use Unitary\Converter;
 use Unitary\Dimension;
 use Unitary\Quantity;
@@ -119,6 +120,26 @@ final class UnitTypes
     public static function typeOf(object $value): Type
     {
         return $value instanceof Quantity ? self::quantityType($value->unit()) : new ObjectType($value::class);
+    }
+
+    /**
+     * The unit of $unit raised to a power, or multiplied or divided by another
+     * unit, as Quantity works it out at runtime; or the error it would throw
+     * (logarithmic units such as dB can't be combined).
+     *
+     * @param  'power'|'multipliedBy'|'dividedBy'  $method
+     * @return array{?Unit, ?Throwable}
+     */
+    public static function combine(string $method, Unit $unit, Unit|int $other): array
+    {
+        $registry = self::converter()->units();
+        [$result, $error] = self::attempt(fn () => $registry->canonical(match (true) {
+            is_int($other) => CompoundUnit::power($unit, $other),
+            $method === 'multipliedBy' => CompoundUnit::product($unit, $other),
+            default => CompoundUnit::quotient($unit, $other),
+        }));
+
+        return [$result instanceof Unit ? $result : null, $error];
     }
 
     /**

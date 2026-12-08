@@ -6,7 +6,6 @@ namespace Unitary\Preferences;
 
 use Brick\Math\BigRational;
 use Brick\Math\RoundingMode;
-use InvalidArgumentException;
 use Unitary\Breakdown;
 use Unitary\Dimension;
 use Unitary\Quantity;
@@ -175,7 +174,7 @@ final class UnitPreferences
      */
     private static function convert(Quantity $quantity, string $symbol): Quantity
     {
-        $unit = UnitRegistry::default()->resolve($symbol);
+        $unit = $quantity->converter()->units()->tryResolve($symbol) ?? UnitRegistry::default()->resolve($symbol);
 
         // A preference for °F applied to a change in temperature means Fahrenheit degrees.
         if ($quantity->unit() instanceof TemperatureDifference && $unit instanceof Temperature) {
@@ -184,7 +183,7 @@ final class UnitPreferences
 
         // Blood glucose: mmol/L and mg/dL only convert through glucose's molar mass.
         if (in_array($quantity->dimension(), [Dimension::Density, Dimension::MolarConcentration], true) && $unit->dimension() !== $quantity->dimension()) {
-            $glucose = Substances::find('glucose') ?? throw new InvalidArgumentException('The glucose substance is missing');
+            $glucose = Substances::find('glucose') ?? throw new \Unitary\Exceptions\InvalidArgumentException('The glucose substance is missing');
 
             return SubstanceConverter::convert($quantity, $glucose, $unit);
         }
@@ -211,7 +210,7 @@ final class UnitPreferences
         $increment = BigRational::of($row['increment']);
         $steps = $first->value()->dividedBy($increment)->toScale(0, RoundingMode::HalfUp)->toBigRational();
 
-        return new Quantity($steps->multipliedBy($increment), $first->unit(), uncertainty: $first->uncertainty());
+        return new Quantity($steps->multipliedBy($increment), $first->unit(), $first->converter(), $first->uncertainty(), $first->significantFigures());
     }
 
     /**

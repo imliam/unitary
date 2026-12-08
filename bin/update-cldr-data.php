@@ -105,8 +105,12 @@ $data = [
     'preferences' => $preferences,
 ];
 
-write_data('unit-preferences.php', $data);
-printf("unit-preferences.php: %d categories, %d usages\n", count($preferences), array_sum(array_map('count', $preferences)));
+// An error page or a renamed element would otherwise empty the bundled data.
+if ($preferences === []) {
+    fwrite(STDERR, "No unit preferences found in {$source}; leaving resources/cldr/ unchanged.\n");
+
+    exit(1);
+}
 
 /**
  * @param  array<string, mixed>  $data
@@ -287,5 +291,15 @@ foreach ($candidates as $symbol => [$unit, $id]) {
 }
 
 ksort($ids);
+
+if (count(array_diff_key($ids, $trusted)) === 0) {
+    fwrite(STDERR, "No CLDR unit ids could be checked against {$source}; leaving resources/cldr/ unchanged.\n");
+
+    exit(1);
+}
+
+// Written together, only once both have been checked.
+write_data('unit-preferences.php', $data);
+printf("unit-preferences.php: %d categories, %d usages\n", count($preferences), array_sum(array_map('count', $preferences)));
 write_data('unit-ids.php', ['source' => $data['source'], 'retrieved' => $data['retrieved'], 'ids' => $ids]);
 printf("unit-ids.php: %d of %d units have a CLDR id\n", count($ids), count($candidates));

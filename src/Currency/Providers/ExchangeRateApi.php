@@ -20,7 +20,7 @@ use Unitary\Exceptions\ExchangeRateUnavailableException;
 final class ExchangeRateApi extends RateTableProvider
 {
     public function __construct(
-        private readonly ?string $apiKey = null,
+        #[\SensitiveParameter] private readonly ?string $apiKey = null,
         ?HttpClient $http = null,
         ?RateCache $cache = null,
         int $ttl = 3600,
@@ -33,13 +33,19 @@ final class ExchangeRateApi extends RateTableProvider
         return 'ExchangeRate-API';
     }
 
+    /** The key decides the plan, and so the endpoint and coverage. */
+    protected function cacheIdentity(): array
+    {
+        return ['key' => $this->apiKey];
+    }
+
     protected function fetch(): RateTable
     {
         $url = $this->apiKey === null
             ? 'https://open.er-api.com/v6/latest/USD'
             : 'https://v6.exchangerate-api.com/v6/'.rawurlencode($this->apiKey).'/latest/USD';
 
-        $data = $this->getJson($url);
+        $data = $this->getJson($url, secrets: [$this->apiKey]);
 
         if (($data['result'] ?? null) !== 'success') {
             $reason = $data['error-type'] ?? 'unsuccessful response';

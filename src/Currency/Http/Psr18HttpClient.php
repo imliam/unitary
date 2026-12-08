@@ -31,11 +31,12 @@ final readonly class Psr18HttpClient implements HttpClient
         try {
             $response = $this->client->sendRequest($request);
         } catch (ClientExceptionInterface $e) {
-            throw ExchangeRateUnavailableException::fetchFailed($url, $e->getMessage(), $e);
+            // The client's exception is not chained: its message often repeats the URL.
+            throw ExchangeRateUnavailableException::fetchFailed(Redactor::redact($url), Redactor::redact($e->getMessage()));
         }
 
         if ($response->getStatusCode() < 200 || $response->getStatusCode() >= 300) {
-            throw ExchangeRateUnavailableException::fetchFailed($url, 'HTTP '.$response->getStatusCode());
+            throw ExchangeRateUnavailableException::fetchFailed(Redactor::redact($url), 'HTTP '.$response->getStatusCode());
         }
 
         return (string) $response->getBody();

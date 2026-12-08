@@ -126,6 +126,8 @@ it('rejects invalid input', function (string $input) {
     '123',
     '#ff000',
     '#gggggg',
+    '##fff',
+    '##ff0000',
     'notacolor',
     'rgb(255 0)',
     'rgb(255 0 0 0 0)',
@@ -142,3 +144,21 @@ it('explains why parsing failed', function () {
     expect(fn () => Color::parse('rgb(255 0)'))
         ->toThrow(ParseException::class, 'Unable to parse "rgb(255 0)" as a color: expected 3 channels, got 2');
 });
+
+it('clamps negative chroma and out-of-range lightness like CSS', function (string $input, string $expected) {
+    expect(Color::parse($input)->toString())->toBe($expected);
+})->with([
+    ['lch(50% -10 30)', 'lch(50% 0 30)'],
+    ['oklch(50% -0.1 30)', 'oklch(50% 0 30)'],
+    ['lab(150% 20 30)', 'lab(100% 20 30)'],
+    ['oklab(-10% 0.1 0.1)', 'oklab(0% 0.1 0.1)'],
+]);
+
+it('normalizes hues into [0, 360)', function (string $input, string $expected) {
+    expect(Color::parse($input)->toString())->toBe($expected);
+})->with([
+    ['oklch(50% 0.1 400)', 'oklch(50% 0.1 40)'],
+    ['lch(50% 30 -30)', 'lch(50% 30 330)'],
+    ['hsl(720 50% 50%)', 'hsl(0 50% 50%)'],
+    ['hsl(1.5turn 50% 50%)', 'hsl(180 50% 50%)'],
+]);

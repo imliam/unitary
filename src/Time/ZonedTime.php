@@ -68,10 +68,22 @@ final readonly class ZonedTime implements JsonSerializable, Stringable
      */
     public static function parse(string $input): self
     {
-        return self::tryParse($input) ?? throw ParseException::cannotParse($input, 'time');
+        return self::read($input) ?? throw ParseException::cannotParse($input, 'time');
     }
 
     public static function tryParse(string $input): ?self
+    {
+        try {
+            return self::read($input);
+        } catch (ParseException) {
+            return null;
+        }
+    }
+
+    /**
+     * @throws ParseException for a wall-clock time that doesn't exist in its zone
+     */
+    private static function read(string $input): ?self
     {
         $input = trim($input);
 
@@ -111,7 +123,15 @@ final readonly class ZonedTime implements JsonSerializable, Stringable
             }
         }
 
-        return self::create($input, new DateTimeZone(date_default_timezone_get()), moveToZone: false);
+        $time = self::create($input, new DateTimeZone(date_default_timezone_get()), moveToZone: false);
+
+        // PHP reads abbreviations itself, including words like "cat" that Timezone only
+        // accepts in upper case; don't let them in through the back door.
+        if ($time !== null && Timezone::isWordlike($time->zone()->getName())) {
+            return null;
+        }
+
+        return $time;
     }
 
     /**
@@ -190,6 +210,11 @@ final readonly class ZonedTime implements JsonSerializable, Stringable
     /**
      * Reads $time as wall-clock time in $zone. If $time carries its own offset, the result
      * is moved into $zone when $moveToZone is set, otherwise it keeps that offset.
+     *
+     * A time skipped by a DST change ("2:30am" when clocks go from 2am to 3am) is rejected,
+     * and a repeated one ("1:30am" when clocks go from 2am back to 1am) is the earlier.
+     *
+     * @throws ParseException for a skipped time
      */
     private static function create(string $time, DateTimeZone $zone, bool $moveToZone = true): ?self
     {
@@ -209,6 +234,63 @@ final readonly class ZonedTime implements JsonSerializable, Stringable
             return null;
         }
 
+        $parsed = date_parse($time);
+        $hour = $parsed['hour'];
+        $minute = $parsed['minute'];
+
+        if (($parsed['zone_type'] ?? null) === null && is_int($hour) && is_int($minute) && self::keepsTimeOfDay($parsed)) {
+            if ((int) $dateTime->format('G') !== $hour || (int) $dateTime->format('i') !== $minute) {
+                throw ParseException::cannotParse($time, 'time', sprintf(
+                    '%02d:%02d doesn\'t exist in %s on %s, because the clocks go forward then',
+                    $hour,
+                    $minute,
+                    $zone->getName(),
+                    $dateTime->format('Y-m-d'),
+                ));
+            }
+
+            $dateTime = self::earliest($dateTime);
+        }
+
         return new self($moveToZone ? $dateTime->setTimezone($zone) : $dateTime);
+    }
+
+    /**
+     * @param  array<string, mixed>  $parsed  from date_parse()
+     */
+    private static function keepsTimeOfDay(array $parsed): bool
+    {
+        $relative = $parsed['relative'] ?? null;
+
+        return ! is_array($relative) || ($relative['hour'] === 0 && $relative['minute'] === 0 && $relative['second'] === 0);
+    }
+
+    /**
+     * The first instant with the same wall-clock time, for times repeated when the
+     * clocks go back.
+     */
+    private static function earliest(DateTimeImmutable $dateTime): DateTimeImmutable
+    {
+        $zone = $dateTime->getTimezone();
+        $timestamp = $dateTime->getTimestamp();
+        // Fixed-offset zones have no transitions (PHP returns false, though its stubs say otherwise).
+        $transitions = $zone->getTransitions($timestamp - 2 * 86400, $timestamp + 2 * 86400) ?: [];
+
+        if (count($transitions) < 2) {
+            return $dateTime;
+        }
+
+        $wallClock = (new DateTimeImmutable($dateTime->format('Y-m-d H:i:s'), new DateTimeZone('UTC')))->getTimestamp();
+        $earliest = $timestamp;
+
+        foreach (array_unique(array_column($transitions, 'offset')) as $offset) {
+            $candidate = $wallClock - (int) $offset;
+
+            if ($candidate < $earliest && $zone->getOffset(new DateTimeImmutable('@'.$candidate)) === (int) $offset) {
+                $earliest = $candidate;
+            }
+        }
+
+        return $earliest === $timestamp ? $dateTime : $dateTime->setTimestamp($earliest);
     }
 }

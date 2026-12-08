@@ -97,10 +97,11 @@ final class ColorParser
             'hsl', 'hsla' => new Hsl(self::hue($first), self::number($second, 100), self::number($third, 100), $alpha),
             'hsv', 'hsb', 'hsva', 'hsba' => new Hsv(self::hue($first), self::number($second, 100), self::number($third, 100), $alpha),
             'hwb' => new Hwb(self::hue($first), self::number($second, 100), self::number($third, 100), $alpha),
-            'lab' => new Lab(self::number($first, 100), self::number($second, 125), self::number($third, 125), $alpha),
-            'lch' => new Lch(self::number($first, 100), self::number($second, 150), self::hue($third), $alpha),
-            'oklab' => new Oklab(self::number($first, 1), self::number($second, 0.4), self::number($third, 0.4), $alpha),
-            'oklch' => new Oklch(self::number($first, 1), self::number($second, 0.4), self::hue($third), $alpha),
+            // CSS clamps lightness to its range and negative chroma to zero at parse time.
+            'lab' => new Lab(self::clamp(self::number($first, 100), 100), self::number($second, 125), self::number($third, 125), $alpha),
+            'lch' => new Lch(self::clamp(self::number($first, 100), 100), max(0.0, self::number($second, 150)), self::hue($third), $alpha),
+            'oklab' => new Oklab(self::clamp(self::number($first, 1), 1), self::number($second, 0.4), self::number($third, 0.4), $alpha),
+            'oklch' => new Oklch(self::clamp(self::number($first, 1), 1), max(0.0, self::number($second, 0.4)), self::hue($third), $alpha),
             default => throw new ParseException("unknown color function \"{$function}()\""),
         };
     }
@@ -163,12 +164,17 @@ final class ColorParser
 
         $number = (float) $matches[1];
 
-        return match ($matches[2] ?? '') {
+        return ColorMath::normalizeHue(match ($matches[2] ?? '') {
             '', 'deg' => $number,
             'rad' => rad2deg($number),
             'grad' => $number * 0.9,
             'turn' => $number * 360,
             default => throw new ParseException("invalid hue \"{$token}\""),
-        };
+        });
+    }
+
+    private static function clamp(float $value, float $max): float
+    {
+        return max(0.0, min($max, $value));
     }
 }

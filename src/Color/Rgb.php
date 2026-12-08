@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Unitary\Color;
 
 use Unitary\Color\Internal\Format;
+use Unitary\Color\Internal\GamutMap;
 
 /**
  * sRGB with channels nominally 0-255. Values outside that range (out of gamut) are preserved.
@@ -53,13 +54,15 @@ final readonly class Rgb extends SrgbColor
     }
 
     /**
-     * Clips each channel into 0-255.
+     * Brings the color into the sRGB gamut (each channel 0-255) with the CSS Color 4
+     * gamut-mapping algorithm: chroma is reduced in OKLCH, keeping lightness and hue,
+     * rather than clipping each channel, which shifts both.
      */
     public function clamp(): self
     {
-        $clamp = static fn (float $channel): float => max(0.0, min(255.0, $channel));
+        [$red, $green, $blue] = GamutMap::toSrgb($this->toSrgb());
 
-        return new self($clamp($this->red), $clamp($this->green), $clamp($this->blue), $this->alpha);
+        return new self($red * 255, $green * 255, $blue * 255, $this->alpha);
     }
 
     public function toString(): string

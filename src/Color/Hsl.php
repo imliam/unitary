@@ -71,13 +71,26 @@ final readonly class Hsl extends SrgbColor
 
     protected static function fromSrgb(array $rgb, float $alpha): static
     {
+        // CSS Color 4 sample code (rgbToHsl). Out-of-gamut colors keep their unclamped
+        // values, so saturation can exceed 100%; colors whose lightness falls outside
+        // 0–100% give a negative saturation, which CSS turns into a positive one on the
+        // opposite hue (https://github.com/w3c/csswg-drafts/issues/9222).
         [$red, $green, $blue] = $rgb;
         $max = max($red, $green, $blue);
         $min = min($red, $green, $blue);
         $lightness = ($max + $min) / 2;
-        $denominator = min($lightness, 1 - $lightness);
-        $saturation = ($max - $min) < 1e-10 || $denominator <= 0 ? 0.0 : ($max - $lightness) / $denominator;
+        $hue = ColorMath::srgbHue($red, $green, $blue);
+        $saturation = 0.0;
 
-        return new self(ColorMath::srgbHue($red, $green, $blue), $saturation * 100, $lightness * 100, $alpha);
+        if ($max - $min >= 1e-10 && $lightness !== 0.0 && $lightness !== 1.0) {
+            $saturation = ($max - $lightness) / min($lightness, 1 - $lightness);
+        }
+
+        if ($saturation < 0) {
+            $hue = ColorMath::normalizeHue($hue + 180);
+            $saturation = abs($saturation);
+        }
+
+        return new self($hue, $saturation * 100, $lightness * 100, $alpha);
     }
 }

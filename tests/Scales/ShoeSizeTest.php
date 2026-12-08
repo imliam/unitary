@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
+use Unitary\Exceptions\InvalidArgumentException;
 use Unitary\Exceptions\ParseException;
+use Unitary\Exceptions\UnitaryException;
 use Unitary\Scales\ShoeFit;
 use Unitary\Scales\ShoeSize;
 use Unitary\Scales\ShoeSizeSystem;
@@ -48,3 +50,41 @@ it('rejects invalid sizes and systems', function () {
 it('serializes', function () {
     expect(json_encode(ShoeSize::of(9, 'UK')))->toBe('{"system":"UK","size":"9","fit":"men","foot_length_mm":"270.9"}');
 });
+
+it('rejects sizes outside each system\'s range', function (int|float $size, string $system, string $message) {
+    expect(fn () => ShoeSize::of($size, $system))->toThrow(ParseException::class, $message);
+})->with([
+    // UK and US scales start at 0; lasts are limited to 3–16 in, so UK adult = 3 × 16 − 25 = 23.
+    [-5, 'UK', 'UK shoe sizes run from 0 to 23'],
+    [1000, 'UK', 'UK shoe sizes run from 0 to 23'],
+    [-1, 'US', 'US shoe sizes run from 0 to 24'],
+    // EU = 1.5 × last in cm: 3 in = 11.43 → 11.5, 16 in = 60.96 → 61.
+    [5, 'EU', 'EU shoe sizes run from 11.5 to 61'],
+    [62, 'EU', 'EU shoe sizes run from 11.5 to 61'],
+]);
+
+it('accepts the ends of each range', function () {
+    expect(ShoeSize::of(0, 'UK', ShoeFit::Children)->toString())->toBe('UK 0 (children)')
+        ->and(ShoeSize::of(23, 'UK')->to('EU')->toString())->toBe('EU 61');
+});
+
+it('explains when a size has no equivalent in another system', function () {
+    // EU 20 is a children's size: a 13.33 cm (5.25 in) last, UK adult 3 × 5.25 − 25 < 0, UK children's 3 × 5.25 − 12 = 3.75 → 3.5.
+    expect(fn () => ShoeSize::of(20, 'EU')->to('UK'))
+        ->toThrow(InvalidArgumentException::class, 'EU 20 has no UK equivalent: UK shoe sizes run from 0 to 23')
+        ->and(ShoeSize::of(20, 'EU')->to('UK', ShoeFit::Children)->toString())->toBe('UK 3.5 (children)');
+});
+
+it('throws Unitary exceptions for out-of-range sizes', function (Closure $call) {
+    try {
+        $call();
+        $thrown = null;
+    } catch (Throwable $e) {
+        $thrown = $e;
+    }
+
+    expect($thrown)->toBeInstanceOf(UnitaryException::class);
+})->with([
+    'of' => [fn () => ShoeSize::of(-5, 'UK')],
+    'to' => [fn () => ShoeSize::of(20, 'EU')->to('UK')],
+]);

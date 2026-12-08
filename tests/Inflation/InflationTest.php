@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Brick\Math\BigRational;
 use Unitary\Currency\Currency;
+use Unitary\Exceptions\ParseException;
 use Unitary\Inflation\Inflation;
 use Unitary\Inflation\InflationDataUnavailableException;
 use Unitary\Inflation\PriceIndex;
@@ -92,6 +93,28 @@ it('parses inflation phrases', function (string $input, string $expected) {
 it('ignores phrases that are not about money over time', function (string $input) {
     expect(Inflation::tryParse($input, fn (string $amount) => Quantity::parse($amount)))->toBeNull();
 })->with(['5 km in 1970', '£23 in USD', '100 USD', 'nonsense in 1970', '£100 in 1970 in USD']);
+
+it('rejects months that do not exist with a Unitary exception', function () {
+    expect(fn () => Inflation::tryParse("$100 in 2020-13 in today's money", fn (string $amount) => Quantity::parse($amount)))
+        ->toThrow(ParseException::class, 'Unable to parse "2020-13" as a month');
+});
+
+it('treats a date after the latest published month as today', function () {
+    $cpi = new UsCpi();
+    $today = Inflation::adjust(Quantity::of(100, 'USD'), 1970);
+
+    expect(Inflation::adjust(Quantity::of(100, 'USD'), 1970, new DateTimeImmutable())->toString())->toBe($today->toString())
+        ->and(fn () => Inflation::adjust(Quantity::of(100, 'USD'), 1970, new DateTimeImmutable('+2 years')))
+        ->toThrow(InflationDataUnavailableException::class, 'has no figure for')
+        ->and($cpi->latestPeriod() < date('Y-m'))->toBeTrue();
+});
+
+it('compares a year that is not over by the average of its published months', function () {
+    $index = new FixedIndex([2025 => '100'], monthly: ['2026-01' => '100', '2026-02' => '110', '2026-03' => '120'], latest: '120', latestPeriod: '2026-03');
+
+    expect((string) Inflation::factor($index, 2025, 2026))->toBe('11/10')
+        ->and((string) Inflation::factor($index, 2026))->toBe('12/11');
+});
 
 final class FixedIndex implements PriceIndex
 {

@@ -6,7 +6,7 @@ namespace Unitary\Substances;
 
 /**
  * The catalogue of known substances. Built-in figures (see resources/substances)
- * come from King Arthur Baking, USGS, US EPA and US DOE AFDC, each cited per property.
+ * come from King Arthur Baking, USGS, CLDR, the US EPA and UK DESNZ, each cited per property.
  */
 final class Substances
 {

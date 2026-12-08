@@ -6,20 +6,6 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Exchange rates
-    |--------------------------------------------------------------------------
-    |
-    | Which provider converts between currencies. Rates are only fetched the
-    | first time a currency conversion happens, then cached.
-    |
-    | Supported: "ecb", "frankfurter", "exchangerate-api", "openexchangerates",
-    |            "fixed", null (currency conversion disabled), or the class name
-    |            of any Unitary\Currency\ExchangeRateProvider in the container.
-    |
-    */
-
-    /*
-    |--------------------------------------------------------------------------
     | Region
     |--------------------------------------------------------------------------
     |
@@ -47,11 +33,32 @@ return [
 
     'locale' => env('UNITARY_LOCALE'),
 
-    'exchange_rates' => [
-        'provider' => env('UNITARY_EXCHANGE_RATES', 'ecb'),
+    /*
+    |--------------------------------------------------------------------------
+    | Exchange rates
+    |--------------------------------------------------------------------------
+    |
+    | Which provider converts between currencies. By default there is none,
+    | so Unitary makes no network requests and currency conversions throw.
+    | Once you choose one, rates are only fetched the first time a currency
+    | conversion happens, then cached.
+    |
+    | Supported: "ecb", "frankfurter", "exchangerate-api", "openexchangerates",
+    |            "bigmac", "fixed", null (currency conversion disabled), or the
+    |            class name of any Unitary\Currency\ExchangeRateProvider in
+    |            the container.
+    |
+    */
 
-        // Seconds to cache a fetched rate table for.
+    'exchange_rates' => [
+        'provider' => env('UNITARY_EXCHANGE_RATES'),
+
+        // Seconds to cache a fetched rate table for, both in the cache store
+        // and in memory (so Octane and queue workers pick up new rates).
         'ttl' => (int) env('UNITARY_EXCHANGE_RATES_TTL', 3600),
+
+        // Seconds to wait for the provider to respond.
+        'timeout' => (float) env('UNITARY_EXCHANGE_RATES_TIMEOUT', 10),
 
         // Cache store for rate tables: null for the default store, false to disable.
         'cache_store' => env('UNITARY_CACHE_STORE'),

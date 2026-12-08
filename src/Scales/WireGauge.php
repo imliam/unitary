@@ -70,7 +70,8 @@ final readonly class WireGauge implements Scale
      */
     public function diameter(): Quantity
     {
-        return (new Quantity(0.005 * 92 ** ((36 - $this->gauge) / 39), Length::Inch))->to(Length::Millimeter);
+        // 0.005 in is exactly 0.127 mm.
+        return new Quantity(self::floatPrecision(0.127 * 92 ** ((36 - $this->gauge) / 39)), Length::Millimeter, significantFigures: 15);
     }
 
     /**
@@ -80,7 +81,7 @@ final readonly class WireGauge implements Scale
     {
         $radius = $this->diameter()->toFloat() / 2;
 
-        return new Quantity(M_PI * $radius * $radius, Area::SquareMillimeter);
+        return new Quantity(self::floatPrecision(M_PI * $radius * $radius), Area::SquareMillimeter, significantFigures: 15);
     }
 
     public function toString(): string
@@ -103,6 +104,15 @@ final readonly class WireGauge implements Scale
             'diameter_mm' => (string) $this->diameter()->toDecimal(4),
             'area_mm2' => (string) $this->crossSectionalArea()->toDecimal(4),
         ];
+    }
+
+    /**
+     * The formula is irrational, so it's worked in floats; keep only the ~15 significant
+     * digits a float carries, so its binary noise isn't read back as exact digits.
+     */
+    private static function floatPrecision(float $value): string
+    {
+        return sprintf('%.15g', $value);
     }
 
     private static function parseGauge(string $gauge): ?int

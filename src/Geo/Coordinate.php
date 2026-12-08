@@ -6,13 +6,15 @@ namespace Unitary\Geo;
 
 use JsonSerializable;
 use Stringable;
+use Unitary\Exceptions\InvalidArgumentException;
 use Unitary\Exceptions\ParseException;
 use Unitary\Geo\Internal\CoordinateParser;
+use Unitary\Geo\Internal\Geodesic;
 use Unitary\Geo\Internal\Geohash;
 use Unitary\Geo\Internal\Mgrs;
 use Unitary\Geo\Internal\PlusCode;
+use Unitary\Geo\Internal\Sphere;
 use Unitary\Geo\Internal\Utm;
-use Unitary\Geo\Internal\Vincenty;
 use Unitary\Quantity;
 use Unitary\Units\Angle;
 use Unitary\Units\Length;
@@ -135,7 +137,11 @@ final readonly class Coordinate implements JsonSerializable, Stringable
         return self::ddm($this->latitude, 'N', 'S', $minutesPrecision).' '.self::ddm($this->longitude, 'E', 'W', $minutesPrecision);
     }
 
-    /** "30U 699316 5710164" (zone, latitude band, easting and northing in meters) */
+    /**
+     * "30U 699316 5710164" (zone, latitude band, easting and northing in meters).
+     *
+     * @throws InvalidArgumentException beyond 84°N or 80°S, where UTM doesn't reach
+     */
     public function toUtm(): string
     {
         $utm = $this->utm();
@@ -143,16 +149,15 @@ final readonly class Coordinate implements JsonSerializable, Stringable
         return sprintf('%d%s %d %d', $utm['zone'], $utm['band'], round($utm['easting']), round($utm['northing']));
     }
 
-    /** "30U XC 99316 10164"; precision is digits per axis, from 0 (100 km) to 5 (1 m). */
+    /**
+     * "30U XC 99316 10164"; precision is digits per axis, from 0 (100 km) to 5 (1 m).
+     *
+     * @throws InvalidArgumentException beyond 84°N or 80°S, where MGRS needs UPS (not supported)
+     */
     public function toMgrs(int $precision = 5): string
     {
         $precision = max(0, min(5, $precision));
-
-        try {
-            $mgrs = Mgrs::fromLatLng($this->latitude, $this->longitude, $precision);
-        } catch (\InvalidArgumentException $e) {
-            throw ParseException::cannotParse($this->toDecimal(), 'MGRS coordinate', $e->getMessage());
-        }
+        $mgrs = Mgrs::fromLatLng($this->latitude, $this->longitude, $precision);
 
         $square = "{$mgrs['zone']}{$mgrs['band']} {$mgrs['column']}{$mgrs['row']}";
 
@@ -175,31 +180,33 @@ final readonly class Coordinate implements JsonSerializable, Stringable
         }
     }
 
-    /** The geodesic distance in meters. */
     /**
+     * The distance in meters along the surface: the WGS84 geodesic by default, or
+     * the great-circle distance on a mean-radius sphere.
+     *
      * @return \Unitary\Quantity<\Unitary\Unit>
      */
     public function distanceTo(self $other, DistanceMethod $method = DistanceMethod::Vincenty): Quantity
     {
         $meters = $method === DistanceMethod::Vincenty
-            ? Vincenty::inverse($this->latitude, $this->longitude, $other->latitude, $other->longitude)['distance'] ?? null
-            : null;
+            ? Geodesic::inverse($this->latitude, $this->longitude, $other->latitude, $other->longitude)['distance']
+            : Sphere::haversine($this->latitude, $this->longitude, $other->latitude, $other->longitude);
 
-        $meters ??= Vincenty::haversine($this->latitude, $this->longitude, $other->latitude, $other->longitude);
-
-        return new Quantity($meters, Length::Meter);
+        return new Quantity(self::floatPrecision($meters), Length::Meter, significantFigures: 15);
     }
 
-    /** The initial bearing towards another coordinate, in degrees clockwise from true north. */
     /**
+     * The initial bearing of the geodesic towards another coordinate, in degrees
+     * clockwise from true north (0 for the same point).
+     *
      * @return \Unitary\Quantity<\Unitary\Unit>
      */
     public function bearingTo(self $other): Quantity
     {
-        $degrees = Vincenty::inverse($this->latitude, $this->longitude, $other->latitude, $other->longitude)['bearing']
-            ?? Vincenty::sphericalBearing($this->latitude, $this->longitude, $other->latitude, $other->longitude);
+        $geodesic = Geodesic::inverse($this->latitude, $this->longitude, $other->latitude, $other->longitude);
+        $degrees = $geodesic['distance'] === 0.0 ? 0.0 : $geodesic['bearing'];
 
-        return new Quantity($degrees, Angle::Degree);
+        return new Quantity(self::floatPrecision($degrees), Angle::Degree, significantFigures: 15);
     }
 
     public function toString(): string
@@ -225,11 +232,16 @@ final readonly class Coordinate implements JsonSerializable, Stringable
      */
     private function utm(): array
     {
-        try {
-            return Utm::fromLatLng($this->latitude, $this->longitude);
-        } catch (\InvalidArgumentException $e) {
-            throw ParseException::cannotParse($this->toDecimal(), 'UTM coordinate', $e->getMessage());
-        }
+        return Utm::fromLatLng($this->latitude, $this->longitude);
+    }
+
+    /**
+     * A float carries about 15 significant digits; rounding to those stops the binary
+     * noise beyond them being read back as exact digits once it becomes a rational.
+     */
+    private static function floatPrecision(float $value): float
+    {
+        return (float) sprintf('%.15g', $value);
     }
 
     private static function format(CoordinateFormat|string $format): CoordinateFormat

@@ -21,8 +21,10 @@ use Unitary\Currency\Providers\OpenExchangeRates;
 use Unitary\Dimension;
 use Unitary\Exceptions\ExchangeRateUnavailableException;
 use Unitary\Exceptions\ParseException;
+use Unitary\Exceptions\UnitaryException;
 use Unitary\Exceptions\UnknownUnitException;
 use Unitary\Geo\Coordinate;
+use Unitary\Parsing\LocalizedNumbers;
 use Unitary\Preferences\UnitPreferences;
 use Unitary\Quantity;
 use Unitary\Scales\Scale;
@@ -59,7 +61,7 @@ final class Application
           --precision=N      Round to N decimal places
           --plain            Print raw values without digit grouping (parseable)
           -q, --quiet        With check: print nothing, just set the exit code
-          --locale=LOCALE    Number separators for a locale, e.g. de or fr_FR (default: $LANG)
+          --locale=LOCALE    Read and write numbers the locale's way, e.g. de or fr_FR (default: $LANG)
           --usage=USAGE      Use the units the region uses for this, e.g. road, person-height, weather
           --region=REGION    Region for --usage, e.g. GB (default: from the locale)
           --display=WIDTH    narrow (2″), short (2 in) or long (2 inches), in the locale's language
@@ -70,7 +72,8 @@ final class Application
           -V, --version      Show the version
 
         Environment:
-          UNITARY_RATES               Default rates provider
+          UNITARY_EXCHANGE_RATES      Default rates provider (as for --rates)
+          UNITARY_LOCALE              Default for --locale (else LC_ALL, LC_NUMERIC, LANG)
           OPENEXCHANGERATES_APP_ID    App ID for --rates=openexchangerates
           EXCHANGERATE_API_KEY        Optional key for --rates=exchangerate-api
         TXT;
@@ -158,6 +161,10 @@ final class Application
         } catch (Throwable $e) {
             $this->failure($stderr, $expression, $e);
 
+            if ($this->options->json) {
+                fwrite($stdout, $this->json($this->failureJson($expression, $e), pretty: true)."\n");
+            }
+
             return 1;
         }
 
@@ -182,6 +189,7 @@ final class Application
 
         $failed = false;
         $number = 0;
+        $converted = 0;
 
         while (($line = fgets($this->stdin)) !== false) {
             $number++;
@@ -191,16 +199,29 @@ final class Application
                 continue;
             }
 
+            $converted++;
+
             try {
                 $result = $this->convert($line);
             } catch (Throwable $e) {
                 $failed = true;
                 $this->failure($stderr, $line, $e, "line {$number}: ");
 
+                if ($this->options->json) {
+                    fwrite($stdout, $this->json(['line' => $number, ...$this->failureJson($line, $e)])."\n");
+                }
+
                 continue;
             }
 
             fwrite($stdout, ($this->options->json ? $this->json($this->describe($result)) : $this->render($result))."\n");
+        }
+
+        // Nothing to do (no arguments and empty stdin, as under cron or </dev/null) is a usage error.
+        if ($converted === 0) {
+            fwrite($stderr, self::HELP."\n");
+
+            return 1;
         }
 
         return $failed ? 1 : 0;
@@ -422,11 +443,61 @@ final class Application
             $this->recorder->last = null;
         }
 
-        $result = $this->converter()->convert($expression);
+        $result = $this->convertInLocale($expression);
 
         return $this->options->usage !== null && $result instanceof Quantity
             ? $result->forLocale($this->region(), $this->options->usage)
             : $result;
+    }
+
+    /**
+     * Reads the input the way the locale (--locale, UNITARY_LOCALE, $LANG...) writes it, so
+     * "1,5 kg to g" and "5 Fuß 10 Zoll in cm" work in German. Numbers that don't fit the
+     * locale's pattern are read the English way, so "1.5 kg" is still one and a half.
+     *
+     * @return Quantity<\Unitary\Unit>|Color|ZonedTime|Coordinate|Scale
+     */
+    private function convertInLocale(string $expression): Quantity|Color|ZonedTime|Coordinate|Scale
+    {
+        $converter = $this->converter();
+        $locale = $this->locale();
+
+        if ($locale === null) {
+            return $converter->convert($expression);
+        }
+
+        // Numbers rewritten the English way ("1,5 kg to g" → "1.5 kg to g"), through the full parser.
+        $normalized = LocalizedNumbers::normalize($expression, $locale);
+
+        try {
+            return $converter->convert($normalized);
+        } catch (UnitaryException $error) {
+        }
+
+        // Unit words in the locale's language ("5 Fuß 10 Zoll"), with an optional target unit.
+        try {
+            return $converter->parseQuantity($expression, locale: $locale);
+        } catch (UnitaryException) {
+        }
+
+        if (preg_match_all('/\s(?:to|in|into|as)\s/iu', $expression, $separators, PREG_OFFSET_CAPTURE | PREG_SET_ORDER) > 0) {
+            foreach (array_reverse($separators) as [[$separator, $offset]]) {
+                $source = trim(substr($expression, 0, $offset));
+                $target = trim(substr($expression, $offset + strlen($separator)));
+
+                try {
+                    return $converter->convertQuantity($converter->parseQuantity($source, locale: $locale), $target);
+                } catch (UnitaryException) {
+                }
+            }
+        }
+
+        // Report the failure against what was typed, unless the rewritten input got further than parsing.
+        if ($normalized === $expression || ! $error instanceof ParseException) {
+            throw $error;
+        }
+
+        return $converter->convert($expression);
     }
 
     /**
@@ -552,7 +623,10 @@ final class Application
     private function converter(): Converter
     {
         if ($this->converter === null) {
-            $this->converter = new Converter(UnitRegistry::default(), $this->provider());
+            // The provider is only built when a rate is needed, so a typo in UNITARY_EXCHANGE_RATES
+            // doesn't break "5 kg to lb", `units` or `check`.
+            $this->recorder = new RecordingExchangeRates(fn () => $this->provider());
+            $this->converter = new Converter(UnitRegistry::default(), $this->recorder);
         }
 
         $provider = $this->converter->exchangeRates();
@@ -567,8 +641,8 @@ final class Application
 
     private function provider(): ExchangeRateProvider
     {
-        $cache = new FileRateCache();
-        $name = $this->options->rates ?? strtolower($this->env['UNITARY_RATES'] ?? 'ecb');
+        $cache = FileRateCache::forEnvironment($this->env);
+        $name = $this->options->rates ?? strtolower(trim($this->env['UNITARY_EXCHANGE_RATES'] ?? '') ?: 'ecb');
 
         return match ($name) {
             'ecb' => new EuropeanCentralBank(cache: $cache),
@@ -578,7 +652,10 @@ final class Application
                 $this->env['OPENEXCHANGERATES_APP_ID'] ?? throw new InvalidArgumentException('Set OPENEXCHANGERATES_APP_ID to use --rates=openexchangerates'),
                 cache: $cache,
             ),
-            default => throw new InvalidArgumentException("Unknown rates provider \"{$name}\" in UNITARY_RATES"),
+            default => throw new InvalidArgumentException(sprintf(
+                'Unknown rates provider "%s" in UNITARY_EXCHANGE_RATES (use ecb, frankfurter, exchangerate-api or openexchangerates)',
+                $name,
+            )),
         };
     }
 
@@ -587,23 +664,60 @@ final class Application
      */
     private function failure($stderr, string $input, Throwable $e, string $prefix = ''): void
     {
+        $message = $this->failureMessage($e);
+        $this->error($stderr, $prefix.$message);
+
+        // The core error may already suggest a unit; don't repeat it.
+        if (stripos($message, 'did you mean') !== false) {
+            return;
+        }
+
+        foreach ($this->suggestions($input, $e) as $word => $options) {
+            fwrite($stderr, $this->style(sprintf(
+                '  did you mean %s instead of "%s"?',
+                implode(', ', array_map(fn (string $option) => "\"{$option}\"", $options)),
+                $word,
+            ), '33', $stderr)."\n");
+        }
+    }
+
+    /**
+     * A failed conversion for --json, shaped like `eval --json`'s inline errors.
+     *
+     * @return array{input: string, error: string, suggestions: list<array{word: string, options: list<string>}>}
+     */
+    private function failureJson(string $input, Throwable $e): array
+    {
+        $suggestions = [];
+
+        foreach ($this->suggestions($input, $e) as $word => $options) {
+            $suggestions[] = ['word' => (string) $word, 'options' => $options];
+        }
+
+        return ['input' => $input, 'error' => $this->failureMessage($e), 'suggestions' => $suggestions];
+    }
+
+    private function failureMessage(Throwable $e): string
+    {
         $message = $e->getMessage();
 
         if ($e instanceof ExchangeRateUnavailableException && str_contains($message, 'No exchange rate provider')) {
-            $message = 'No exchange rate provider is configured; pass --rates=ecb (or another provider)';
+            return 'No exchange rate provider is configured; pass --rates=ecb (or another provider)';
         }
 
-        $this->error($stderr, $prefix.$message);
+        return $message;
+    }
 
-        if ($e instanceof ParseException || $e instanceof UnknownUnitException) {
-            foreach ((new Suggestions($this->converter()->units()))->for($input) as $word => $options) {
-                fwrite($stderr, $this->style(sprintf(
-                    '  did you mean %s instead of "%s"?',
-                    implode(', ', array_map(fn (string $option) => "\"{$option}\"", $options)),
-                    $word,
-                ), '33', $stderr)."\n");
-            }
+    /**
+     * @return array<string, list<string>>
+     */
+    private function suggestions(string $input, Throwable $e): array
+    {
+        if (! $e instanceof ParseException && ! $e instanceof UnknownUnitException) {
+            return [];
         }
+
+        return (new Suggestions($this->converter()->units()))->for($input);
     }
 
     /**

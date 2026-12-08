@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Unitary\Currency\Providers;
 
 use Brick\Math\BigNumber;
+use Brick\Math\BigRational;
 use DateTimeImmutable;
 use DateTimeInterface;
 use Unitary\Currency\Currency;
@@ -12,6 +13,7 @@ use Unitary\Currency\ExchangeRate;
 use Unitary\Currency\HistoricalExchangeRateProvider;
 use Unitary\Currency\RateTable;
 use Unitary\Exceptions\ExchangeRateUnavailableException;
+use Unitary\Exceptions\InvalidArgumentException;
 
 /**
  * Rates you supply yourself: for tests, offline use, or rates from your own database.
@@ -36,6 +38,8 @@ final readonly class FixedExchangeRates implements HistoricalExchangeRateProvide
     /**
      * @param  array<string, BigNumber|int|float|string>  $rates  ISO code => units per one $base
      * @param  array<string, array<string, BigNumber|int|float|string>>  $history  Y-m-d => rates; prefer dated()
+     *
+     * @throws InvalidArgumentException for an unknown currency, a rate that isn't a positive finite number, or a bad date
      */
     public function __construct(Currency|string $base, array $rates, ?DateTimeImmutable $date = null, array $history = [])
     {
@@ -46,7 +50,7 @@ final readonly class FixedExchangeRates implements HistoricalExchangeRateProvide
         $tables = [];
 
         foreach ($history as $day => $dayRates) {
-            $tables[] = self::table($base, $dayRates, new DateTimeImmutable((string) $day));
+            $tables[] = self::table($base, $dayRates, self::date((string) $day));
         }
 
         $this->history = $tables;
@@ -64,7 +68,7 @@ final readonly class FixedExchangeRates implements HistoricalExchangeRateProvide
         krsort($history);
         $latest = (string) array_key_first($history);
 
-        return new self($base, $history[$latest], new DateTimeImmutable($latest), $history);
+        return new self($base, $history[$latest], self::date($latest), $history);
     }
 
     public function rate(Currency $from, Currency $to): ExchangeRate
@@ -91,7 +95,20 @@ final readonly class FixedExchangeRates implements HistoricalExchangeRateProvide
 
     private static function currency(Currency|string $currency): Currency
     {
-        return $currency instanceof Currency ? $currency : Currency::from(strtoupper($currency));
+        return $currency instanceof Currency
+            ? $currency
+            : Currency::tryFrom(strtoupper(trim($currency))) ?? throw new InvalidArgumentException(sprintf('Unknown currency "%s"', $currency));
+    }
+
+    private static function date(string $day): DateTimeImmutable
+    {
+        $date = DateTimeImmutable::createFromFormat('!Y-m-d', $day);
+
+        if ($date === false || $date->format('Y-m-d') !== $day) {
+            throw new InvalidArgumentException(sprintf('Fixed exchange rate dates must be written Y-m-d, got "%s"', $day));
+        }
+
+        return $date;
     }
 
     /**
@@ -99,11 +116,19 @@ final readonly class FixedExchangeRates implements HistoricalExchangeRateProvide
      */
     private static function table(Currency $base, array $rates, ?DateTimeImmutable $date): RateTable
     {
-        return RateTable::fromRaw(
-            $base,
-            array_map(fn (BigNumber|int|float|string $rate) => $rate instanceof BigNumber ? (string) $rate : $rate, $rates),
-            $date,
-            'fixed rates',
-        );
+        $parsed = [$base->value => BigRational::one()];
+
+        foreach ($rates as $code => $rate) {
+            $currency = self::currency((string) $code);
+            $value = RateTable::positive($rate instanceof BigNumber ? $rate->toBigRational() : $rate);
+
+            $parsed[$currency->value] = $value ?? throw new InvalidArgumentException(sprintf(
+                'The fixed rate for %s must be a positive, finite number, got %s',
+                $currency->value,
+                is_float($rate) ? var_export($rate, true) : (is_string($rate) ? "\"{$rate}\"" : (string) $rate),
+            ));
+        }
+
+        return new RateTable($base, $parsed, $date, 'fixed rates');
     }
 }

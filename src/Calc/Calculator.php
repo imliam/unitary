@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace Unitary\Calc;
 
 use Brick\Math\BigRational;
+use Brick\Math\Exception\MathException;
 use Throwable;
 use Unitary\Color\Color;
 use Unitary\Converter;
+use Unitary\Exceptions\ArithmeticException;
 use Unitary\Exceptions\IncompatibleUnitsException;
 use Unitary\Exceptions\ParseException;
+use Unitary\Exceptions\UnknownUnitException;
 use Unitary\Geo\Coordinate;
 use Unitary\Quantity;
 use Unitary\Scales\Scale;
@@ -84,7 +87,11 @@ final class Calculator
             $line = $matches['expression'];
         }
 
-        $result = $this->evaluateExpression($line);
+        try {
+            $result = $this->evaluateExpression($line);
+        } catch (MathException $e) {
+            throw ArithmeticException::from($e);
+        }
 
         if ($result instanceof Quantity) {
             if ($name !== null) {
@@ -142,13 +149,13 @@ final class Calculator
     private function evaluateExpression(string $line): Quantity|Color|ZonedTime|Coordinate|Scale
     {
         $context = new Context($this->variables, $this->previous, $this->block);
-        $error = null;
+        $refersToState = $this->refersToState($line);
 
         // Plain conversions ("UK 9 shoe in EU") come first, unless the line refers to the sheet's state.
-        if (! $this->refersToState($line)) {
+        if (! $refersToState) {
             try {
-                return $this->converter()->parse($line);
-            } catch (ParseException) {
+                return $this->converter()->parseLiteral($line);
+            } catch (ParseException|UnknownUnitException) {
             }
         }
 
@@ -160,10 +167,10 @@ final class Calculator
 
         // Not arithmetic: colors, times, coordinates, scales, inflation...
         try {
-            return $this->converter()->parse($line);
+            return $this->converter()->parseLiteral($line);
         } catch (ParseException $e) {
-            // Without any numbers this wasn't meant as arithmetic, so the general message is clearer.
-            throw preg_match('/\d/', $line) ? $error : $e;
+            // Without numbers or names like "sum" this wasn't meant as arithmetic, so the general message is clearer.
+            throw $refersToState || preg_match('/\d/', $line) ? $error : $e;
         }
     }
 

@@ -7,6 +7,7 @@ namespace Unitary\Laravel\Casts;
 use Brick\Math\BigRational;
 use Brick\Math\Exception\RoundingNecessaryException;
 use Unitary\Dimension;
+use Unitary\Exceptions\InvalidArgumentException;
 use Unitary\Exceptions\UnknownUnitException;
 use Unitary\Unit;
 use Unitary\Unitary;
@@ -49,7 +50,7 @@ final class Units
             }
         }
 
-        throw new \InvalidArgumentException("Unknown dimension \"{$name}\"");
+        throw new InvalidArgumentException("Unknown dimension \"{$name}\"");
     }
 
     /**

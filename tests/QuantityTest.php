@@ -58,7 +58,7 @@ it('formats with locale-specific separators without losing precision', function 
     expect(convert(1234567.891, 'm')->format(locale: 'de'))->toBe('1.234.567,891 m')
         ->and(convert(1234567.891, 'm')->format(locale: 'en_US'))->toBe('1,234,567.891 m')
         ->and(convert('1000', 'mi')->to('nm')->format(locale: 'de'))->toBe('1.609.344.000.000.000 nm')
-        ->and(convert(1234.5, Currency::EUR)->format(locale: 'de'))->toBe('€1.234,50')
+        ->and(convert(1234.5, Currency::EUR)->format(locale: 'de'))->toBe("1.234,50\u{00A0}€")
         ->and(convert(1234567.891, 'm')->format(1, '.', ' ', locale: 'de'))->toBe('1 234 567.9 m')
         ->and((string) convert(1234567.891, 'm'))->toBe('1234567.891 m');
 })->skip(! class_exists(NumberFormatter::class), 'requires ext-intl');

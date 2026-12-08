@@ -36,31 +36,75 @@ it('rejects out-of-range or ambiguous offsets', function (string $input) {
     expect(Timezone::tryResolve($input))->toBeNull();
 })->with(['+15:00', 'UTC+3:75', '-5', '+1', '23']);
 
-it('resolves abbreviations to DST-aware zones', function (string $input, string $expected) {
+it('resolves standard and daylight abbreviations to their fixed offsets', function (string $input, string $offset) {
+    $zone = Timezone::resolve($input);
+    $summer = new DateTimeImmutable('2026-07-01 12:00', new DateTimeZone('UTC'));
+    $winter = new DateTimeImmutable('2026-01-15 12:00', new DateTimeZone('UTC'));
+
+    // The same offset whatever the date: EST is -05:00 even when New York is on EDT.
+    expect((new DateTimeImmutable('@'.$summer->getTimestamp()))->setTimezone($zone)->format('P'))->toBe($offset)
+        ->and((new DateTimeImmutable('@'.$winter->getTimestamp()))->setTimezone($zone)->format('P'))->toBe($offset);
+})->with([
+    ['EST', '-05:00'],
+    ['est', '-05:00'],
+    ['EDT', '-04:00'],
+    ['CST', '-06:00'],
+    ['CDT', '-05:00'],
+    ['MST', '-07:00'],
+    ['MDT', '-06:00'],
+    ['PST', '-08:00'],
+    ['PDT', '-07:00'],
+    ['AKST', '-09:00'],
+    ['HDT', '-09:00'],
+    ['NST', '-03:30'],
+    ['CLT', '-04:00'],
+    ['BST', '+01:00'],
+    ['WET', '+00:00'],
+    ['CET', '+01:00'],
+    ['CEST', '+02:00'],
+    ['EET', '+02:00'],
+    ['EEST', '+03:00'],
+    ['ACDT', '+10:30'],
+    ['AEST', '+10:00'],
+    ['AEDT', '+11:00'],
+    ['NZST', '+12:00'],
+    ['NZDT', '+13:00'],
+]);
+
+it('keeps the zone name for fixed-offset abbreviations PHP knows', function () {
+    expect(Timezone::resolve('EST')->getName())->toBe('EST')
+        ->and(Timezone::resolve('BST')->getName())->toBe('BST')
+        // PHP's own HDT is the historical -09:30, so a plain offset is used instead.
+        ->and(Timezone::resolve('HDT')->getName())->toBe('-09:00');
+});
+
+it('resolves generic and DST-free abbreviations to zones', function (string $input, string $expected) {
     expect(Timezone::resolve($input)->getName())->toBe($expected);
 })->with([
-    ['EST', 'America/New_York'],
-    ['EDT', 'America/New_York'],
-    ['est', 'America/New_York'],
-    ['CST', 'America/Chicago'],
-    ['MST', 'America/Denver'],
-    ['PST', 'America/Los_Angeles'],
-    ['PDT', 'America/Los_Angeles'],
-    ['AKST', 'America/Anchorage'],
+    ['ET', 'America/New_York'],
+    ['CT', 'America/Chicago'],
+    ['MT', 'America/Denver'],
+    ['PT', 'America/Los_Angeles'],
     ['HST', 'Pacific/Honolulu'],
-    ['BST', 'Europe/London'],
-    ['CET', 'Europe/Paris'],
-    ['CEST', 'Europe/Paris'],
-    ['EET', 'Europe/Athens'],
     ['IST', 'Asia/Kolkata'],
     ['JST', 'Asia/Tokyo'],
     ['KST', 'Asia/Seoul'],
-    ['AEST', 'Australia/Sydney'],
-    ['AEDT', 'Australia/Sydney'],
-    ['NZST', 'Pacific/Auckland'],
     ['SGT', 'Asia/Singapore'],
     ['HKT', 'Asia/Hong_Kong'],
 ]);
+
+it('resolves the last segment of backward-compatible links', function (string $input, string $expected) {
+    expect(Timezone::resolve($input)->getName())->toBe($expected);
+})->with([
+    ['Calcutta', 'Asia/Calcutta'],
+    ['Arizona', 'US/Arizona'],
+    ['Katmandu', 'Asia/Katmandu'],
+    ['Rangoon', 'Asia/Rangoon'],
+]);
+
+it('does not index vague region names from backward-compatible links', function (string $input) {
+    expect(Timezone::tryResolve($input))->toBeNull();
+})->with(['north', 'East', 'general', 'Central', 'pacific']);
 
 it('only matches word-like abbreviations in upper case', function () {
     expect(Timezone::resolve('CAT')->getName())->toBe('Africa/Maputo')
@@ -126,5 +170,6 @@ it('calculates the offset between zones at a given instant', function () {
         ->and(Timezone::offsetBetween('Europe/London', 'America/New_York', $winter))->toBe(-5 * 3600)
         ->and(Timezone::offsetBetween('Europe/London', 'America/New_York', $gap))->toBe(-4 * 3600)
         ->and(Timezone::offsetBetween('UTC', 'IST', $summer))->toBe(19800)
+        ->and(Timezone::offsetBetween('EST', 'UTC', $summer))->toBe(5 * 3600)
         ->and(Timezone::offsetBetween('Tokyo', 'UTC', $summer))->toBe(-9 * 3600);
 });

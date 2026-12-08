@@ -30,6 +30,11 @@ function analyse(): array
         }
     }
 
+    // Internal errors (an extension crashing) aren't tied to a line.
+    foreach ($output['errors'] ?? [] as $error) {
+        $lines[0][] = $error;
+    }
+
     return $lines;
 }
 
@@ -52,24 +57,53 @@ it('infers precise types from literals and unit maths', function (int $line, str
     [41, 'Unitary\Quantity<Unitary\Units\Temperature::Fahrenheit>'],
     [42, 'Unitary\Quantity<Unitary\Units\TemperatureDifference::Fahrenheit>'],
     [43, 'Unitary\Quantity<Unitary\Units\Temperature::Celsius>'],
+    // Named arguments, in any order.
+    [47, 'Unitary\Quantity<Unitary\Units\Mass::Kilogram>'],
+    [48, 'Unitary\Quantity<Unitary\Units\Mass::Kilogram>'],
+    [49, 'Unitary\Quantity<Unitary\Units\Length::Meter>'],
+    // An explicit null unit is the same as none.
+    [51, 'Unitary\Quantity<Unitary\Units\Mass::Kilogram>'],
+    // Quantity::parse() reads a literal locale.
+    [55, 'Unitary\Quantity<Unitary\Units\Mass::Kilogram>'],
+    [56, 'Unitary\Units\Speed::KilometerPerHour'],
 ])->group('phpstan');
 
 it('reports unit mistakes at analysis time', function (int $line, string $message) {
     expect(analyse()[$line] ?? [])->toContain($message);
 })->with([
-    [26, 'Unitary: Unable to parse "5 florbs" as a quantity, color, time, coordinate or scale.'],
+    [26, 'Unitary: Unable to parse "5 florbs" as a quantity: unknown unit "florbs".'],
     [27, 'Unitary: Unknown unit "blorps".'],
     [28, 'Unitary: Cannot convert kg (mass) to m (length).'],
     [32, 'Unitary: Cannot add mass (kg) to length (m).'],
     [33, 'Unitary: Cannot convert length (m) to mass (kg).'],
     [35, 'Unitary: Cannot compare length (m) with time (s).'],
     [38, 'Unitary: Unknown unit "florbs".'],
+    // Logarithmic units can't be raised to a power or combined (and must not crash the analysis).
+    [45, 'Unitary: Reciprocal and logarithmic units such as dB cannot be combined with other units.'],
+    [46, 'Unitary: Reciprocal and logarithmic units such as pH cannot be combined with other units.'],
+    [57, 'Unitary: Reciprocal and logarithmic units such as dB cannot be combined with other units.'],
+    [50, 'Unitary: Unknown unit "florbs".'],
+    [52, 'Unitary: Unable to parse "5 florbs" as a quantity: unknown unit "florbs".'],
+    [53, 'Unitary: Unknown unit "florbs".'],
 ])->group('phpstan');
+
+it('reports a non-finite number with a unit', function () {
+    expect(analyse()[54] ?? [])->toHaveCount(1)
+        ->and(analyse()[54][0])->toStartWith('Unitary: ')->toContain('INF');
+})->group('phpstan');
+
+it('completes the analysis without internal errors', function () {
+    foreach (analyse() as $messages) {
+        foreach ($messages as $message) {
+            expect($message)->not->toContain('Internal error');
+        }
+    }
+})->group('phpstan');
 
 it('stays quiet about valid code', function () {
     $lines = analyse();
 
-    foreach ([34, 36, 37, 40, 41, 42, 43] as $line) {
+    foreach ([34, 36, 37, 40, 41, 42, 43, 47, 48, 49, 51, 55, 56, 58] as $line) {
         if ($line >= 40) {
             expect(array_filter($lines[$line] ?? [], fn (string $m) => ! str_starts_with($m, 'Dumped type:')))->toBe([]);
 

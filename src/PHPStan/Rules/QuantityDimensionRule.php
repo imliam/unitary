@@ -10,6 +10,7 @@ use PHPStan\Analyser\Scope;
 use PHPStan\Rules\Rule;
 use PHPStan\Rules\RuleErrorBuilder;
 use Unitary\Converter;
+use Unitary\Exceptions\UnitaryException;
 use Unitary\PHPStan\UnitTypes;
 use Unitary\Unit;
 use Unitary\Units\Temperature;
@@ -54,7 +55,7 @@ final class QuantityDimensionRule implements Rule
         $units = $unitType === null ? [] : UnitTypes::units($unitType);
         $arg = $node->getArgs()[0] ?? null;
 
-        if ($units === [] || $arg === null || ($method !== 'to' && ! isset(self::VERBS[$method]))) {
+        if ($units === [] || $arg === null || (! in_array($method, ['to', 'power', 'multipliedBy', 'dividedBy'], true) && ! isset(self::VERBS[$method]))) {
             return [];
         }
 
@@ -62,6 +63,10 @@ final class QuantityDimensionRule implements Rule
 
         if ($method === 'to') {
             return $this->checkTarget($units, $argType);
+        }
+
+        if (in_array($method, ['power', 'multipliedBy', 'dividedBy'], true)) {
+            return $this->checkCombination($method, $units, $argType);
         }
 
         $otherUnitType = UnitTypes::quantityUnit($argType);
@@ -106,6 +111,44 @@ final class QuantityDimensionRule implements Rule
         return [
             RuleErrorBuilder::message(sprintf('Unitary: Cannot convert %s to %s.', self::describe($units), self::describe($targets)))
                 ->identifier('unitary.incompatibleDimensions')
+                ->build(),
+        ];
+    }
+
+    /**
+     * Quantity::of(1, 'dB')->power(2) and dB × m throw at runtime: logarithmic
+     * and reciprocal units can't be combined with others.
+     *
+     * @param  'power'|'multipliedBy'|'dividedBy'  $method
+     * @param  non-empty-list<Unit>  $units
+     * @return list<\PHPStan\Rules\IdentifierRuleError>
+     */
+    private function checkCombination(string $method, array $units, \PHPStan\Type\Type $argType): array
+    {
+        if (count($units) !== 1) {
+            return [];
+        }
+
+        if ($method === 'power') {
+            $other = UnitTypes::literal($argType);
+        } else {
+            $otherUnitType = UnitTypes::quantityUnit($argType);
+            $other = $otherUnitType === null ? null : UnitTypes::unit($otherUnitType);
+        }
+
+        if (! is_int($other) && ! $other instanceof Unit) {
+            return [];
+        }
+
+        [, $error] = UnitTypes::combine($method, $units[0], $other);
+
+        if (! $error instanceof UnitaryException) {
+            return [];
+        }
+
+        return [
+            RuleErrorBuilder::message('Unitary: '.rtrim($error->getMessage(), '.').'.')
+                ->identifier('unitary.invalidCombination')
                 ->build(),
         ];
     }

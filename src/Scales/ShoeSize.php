@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Unitary\Scales;
 
 use Brick\Math\BigRational;
+use Unitary\Exceptions\InvalidArgumentException;
 use Unitary\Exceptions\ParseException;
 use Unitary\Parsing\NumberParser;
 use Unitary\Quantity;
@@ -18,11 +19,19 @@ use Unitary\Units\Length;
  * allowance conventionally used to relate the barleycorn and Paris point
  * scales to foot length. Real shoes vary by manufacturer; treat conversions as
  * the nominal values the formulas give.
+ *
+ * Sizes are limited to lasts from 3 in to 16 in long, roughly a newborn's
+ * shoe to well past the largest adult sizes sold, and UK and US sizes
+ * can't be negative (both scales start at 0).
  */
 final readonly class ShoeSize implements Scale
 {
     /** Two barleycorns, in inches. */
     private const ALLOWANCE_INCHES = '2/3';
+
+    private const SHORTEST_LAST_INCHES = 3;
+
+    private const LONGEST_LAST_INCHES = 16;
 
     private BigRational $size;
 
@@ -38,8 +47,18 @@ final readonly class ShoeSize implements Scale
     {
         $value = NumberParser::tryParse($size)
             ?? throw ParseException::cannotParse((string) $size, 'shoe size');
+        $system = $system instanceof ShoeSizeSystem ? $system : ShoeSizeSystem::fromName($system);
+        [$min, $max] = self::range($system, $fit);
 
-        return new self($value, $system instanceof ShoeSizeSystem ? $system : ShoeSizeSystem::fromName($system), $fit);
+        if ($value->isLessThan($min) || $value->isGreaterThan($max)) {
+            throw ParseException::cannotParse(
+                $system->value.' '.Steps::format($value),
+                'shoe size',
+                sprintf('%s run from %s to %s', self::describe($system, $fit), Steps::format($min), Steps::format($max)),
+            );
+        }
+
+        return new self($value, $system, $fit);
     }
 
     /** Builds the nearest size in a system from a last length. */
@@ -47,6 +66,30 @@ final readonly class ShoeSize implements Scale
      * @param  \Unitary\Quantity<\Unitary\Unit>  $lastLength
      */
     public static function fromLastLength(Quantity $lastLength, ShoeSizeSystem $system, ShoeFit $fit = ShoeFit::Men): self
+    {
+        $size = Steps::round(self::sizeFromLast($lastLength, $system, $fit), self::step($system));
+        [$min, $max] = self::range($system, $fit);
+
+        if ($size->isLessThan($min) || $size->isGreaterThan($max)) {
+            throw new InvalidArgumentException(sprintf(
+                'A %s mm shoe last has no %s equivalent: %s run from %s to %s',
+                $lastLength->to(Length::Millimeter)->toDecimal(1),
+                self::describe($system, $fit, plural: false),
+                self::describe($system, $fit),
+                Steps::format($min),
+                Steps::format($max),
+            ));
+        }
+
+        return new self($size, $system, $fit);
+    }
+
+    /**
+     * The exact (unrounded) size for a last length.
+     *
+     * @param  \Unitary\Quantity<\Unitary\Unit>  $lastLength
+     */
+    private static function sizeFromLast(Quantity $lastLength, ShoeSizeSystem $system, ShoeFit $fit): BigRational
     {
         $inches = $lastLength->to(Length::Inch)->value();
         $cm = $lastLength->to(Length::Centimeter)->value();
@@ -63,7 +106,36 @@ final readonly class ShoeSize implements Scale
                 ->to(Length::Millimeter)->value()->dividedBy($system === ShoeSizeSystem::JP ? 10 : 1),
         };
 
-        return new self(Steps::round($size, self::step($system)), $system, $fit);
+        return $size;
+    }
+
+    /**
+     * The smallest and largest sizes in a system, from the shortest and longest lasts.
+     *
+     * @return array{BigRational, BigRational}
+     */
+    private static function range(ShoeSizeSystem $system, ShoeFit $fit): array
+    {
+        $min = Steps::round(self::sizeFromLast(new Quantity(self::SHORTEST_LAST_INCHES, Length::Inch), $system, $fit), self::step($system));
+        $max = Steps::round(self::sizeFromLast(new Quantity(self::LONGEST_LAST_INCHES, Length::Inch), $system, $fit), self::step($system));
+
+        if (in_array($system, [ShoeSizeSystem::UK, ShoeSizeSystem::US], true) && $min->isNegative()) {
+            $min = BigRational::zero();
+        }
+
+        return [$min, $max];
+    }
+
+    /** "UK shoe sizes", "US women's shoe sizes", or just "UK children's" in the singular. */
+    private static function describe(ShoeSizeSystem $system, ShoeFit $fit, bool $plural = true): string
+    {
+        $fitName = match (true) {
+            $fit === ShoeFit::Children => " children's",
+            $fit === ShoeFit::Women && $system === ShoeSizeSystem::US => " women's",
+            default => '',
+        };
+
+        return $system->value.$fitName.($plural ? ' shoe sizes' : '');
     }
 
     /**
@@ -74,11 +146,28 @@ final readonly class ShoeSize implements Scale
         return self::fromLastLength(self::lastFromFoot($footLength), $system, $fit);
     }
 
+    /**
+     * @throws InvalidArgumentException when the size has no equivalent in the other system
+     */
     public function to(ShoeSizeSystem|string $system, ?ShoeFit $fit = null): self
     {
         $system = $system instanceof ShoeSizeSystem ? $system : ShoeSizeSystem::fromName($system);
+        $fit ??= $this->fit;
 
-        return self::fromLastLength($this->lastLength(), $system, $fit ?? $this->fit);
+        try {
+            return self::fromLastLength($this->lastLength(), $system, $fit);
+        } catch (InvalidArgumentException) {
+            [$min, $max] = self::range($system, $fit);
+
+            throw new InvalidArgumentException(sprintf(
+                '%s has no %s equivalent: %s run from %s to %s',
+                $this->toString(),
+                self::describe($system, $fit, plural: false),
+                self::describe($system, $fit),
+                Steps::format($min),
+                Steps::format($max),
+            ));
+        }
     }
 
     public function size(): BigRational

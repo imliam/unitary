@@ -100,8 +100,20 @@ final class LocalizedNumberWords
     /** Scripts written without spaces between words, where a number word can touch a unit. */
     private const UNSPACED = '/[\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}]/u';
 
+    /** The most words a number written in words is read from. */
+    private const MAX_WORDS = 12;
+
+    /** Words and phrases remembered per locale, up to this many. */
+    private const MEMO_LIMIT = 2048;
+
     /** @var array<string, NumberFormatter|false> */
     private static array $formatters = [];
+
+    /** @var array<string, array<string, bool>> locale => word => whether it may start a number */
+    private static array $starts = [];
+
+    /** @var array<string, array<string, array{float|int, int}|null>> locale => text => ICU's reading */
+    private static array $parsed = [];
 
     public static function normalize(string $text, string $locale): string
     {
@@ -146,64 +158,164 @@ final class LocalizedNumberWords
 
     /**
      * Rewrites number words ICU can read in the locale, like "zweitausendeins" or "deux mille".
+     *
+     * ICU's lenient parsing is slow, so each word is tried once per locale, and only words
+     * that could start a number are read along with the few words after them.
      */
     private static function spellOut(string $text, string $locale): string
     {
         $formatter = self::formatter($locale);
 
-        if ($formatter === null) {
+        if ($formatter === null || ! preg_match_all('/\p{L}+/u', $text, $runs, PREG_OFFSET_CAPTURE)) {
             return $text;
         }
 
-        $characters = mb_str_split($text);
-        $count = count($characters);
         $output = '';
+        $copied = 0;
 
-        for ($i = 0; $i < $count; $i++) {
-            if (self::startsNumberWord($characters, $i)) {
-                $rest = implode('', array_slice($characters, $i));
-                $position = 0;
-                $value = $formatter->parse($rest, NumberFormatter::TYPE_DOUBLE, $position);
-                $consumed = rtrim(mb_substr($rest, 0, $position));
-                $length = mb_strlen($consumed);
-                $next = $characters[$i + $length] ?? '';
+        foreach ($runs[0] as [$run, $runOffset]) {
+            foreach (self::wordStarts($run) as $start) {
+                $offset = $runOffset + $start;
 
-                if ($value !== false && $length > 0 && preg_match('/\p{L}/u', $consumed) === 1 && self::endsWord($consumed, $next)) {
-                    $output .= self::format($value);
-                    $i += $length - 1;
-
+                if ($offset < $copied || ($start === 0 && self::followsNumeral($text, $offset))) {
                     continue;
                 }
-            }
 
-            $output .= $characters[$i];
+                $number = self::numberAt($formatter, $locale, $text, $offset);
+
+                if ($number !== null) {
+                    $output .= substr($text, $copied, $offset - $copied).self::format($number[0]);
+                    $copied = $offset + $number[1];
+                }
+            }
         }
 
-        return $output;
+        return $output.substr($text, $copied);
     }
 
     /**
-     * A number word starts a word, and doesn't follow a numeral, so "5 milles" stays five
-     * miles, not "5 1000", in French, where "mille" is a thousand and a mile.
+     * Where number words may start in a run of letters: its start, and in scripts written
+     * without spaces, any letter, since "五英尺" has no space between the number and unit.
      *
-     * @param  list<string>  $characters
+     * @return list<int> byte offsets
      */
-    private static function startsNumberWord(array $characters, int $index): bool
+    private static function wordStarts(string $run): array
     {
-        if (preg_match('/\p{L}/u', $characters[$index]) !== 1) {
+        if (preg_match(self::UNSPACED, $run) !== 1) {
+            return [0];
+        }
+
+        $starts = [0];
+        $offset = 0;
+        $previous = null;
+
+        foreach (mb_str_split($run) as $character) {
+            if ($previous !== null && preg_match(self::UNSPACED, $previous.$character) === 1) {
+                $starts[] = $offset;
+            }
+
+            $offset += strlen($character);
+            $previous = $character;
+        }
+
+        return $starts;
+    }
+
+    /**
+     * Whether a word follows a numeral, so "5 milles" stays five miles, not "5 1000", in
+     * French, where "mille" is a thousand and a mile.
+     */
+    private static function followsNumeral(string $text, int $offset): bool
+    {
+        for ($i = $offset - 1; $i >= 0 && trim($text[$i]) === ''; $i--) {
+        }
+
+        if ($i < 0) {
             return false;
         }
 
-        $previous = $characters[$index - 1] ?? '';
+        // Step back to the first byte of a multibyte character.
+        $end = $i;
 
-        if (preg_match('/[\p{L}\p{Nd}]/u', $previous) === 1 && preg_match(self::UNSPACED, $previous.$characters[$index]) !== 1) {
+        while ($i > 0 && (ord($text[$i]) & 0xC0) === 0x80) {
+            $i--;
+        }
+
+        return preg_match('/^[\d\/½⅓⅔¼¾]$/u', substr($text, $i, $end - $i + 1)) === 1;
+    }
+
+    /**
+     * The number written in words at the offset, and how many bytes it takes up.
+     *
+     * @return array{float|int, int}|null
+     */
+    private static function numberAt(NumberFormatter $formatter, string $locale, string $text, int $offset): ?array
+    {
+        preg_match('/\G\p{L}+/u', $text, $word, 0, $offset);
+
+        if (! self::mayStartNumber($formatter, $locale, $word[0] ?? '')) {
+            return null;
+        }
+
+        // A number is never more than a few words long, so ICU needn't see the rest of the text.
+        preg_match('/\G\p{L}+(?:\P{L}{1,3}\p{L}+){0,'.(self::MAX_WORDS - 1).'}/u', $text, $window, 0, $offset);
+        $window = $window[0] ?? '';
+        $parsed = self::parsed($formatter, $locale, $window);
+
+        if ($parsed === null) {
+            return null;
+        }
+
+        $consumed = rtrim(mb_substr($window, 0, $parsed[1]));
+        $next = mb_substr(substr($text, $offset + strlen($consumed), 4), 0, 1);
+
+        if ($consumed === '' || preg_match('/\p{L}/u', $consumed) !== 1 || ! self::endsWord($consumed, $next)) {
+            return null;
+        }
+
+        return [$parsed[0], strlen($consumed)];
+    }
+
+    /**
+     * Whether ICU reads a number from the start of the word. Unit names never start one.
+     */
+    private static function mayStartNumber(NumberFormatter $formatter, string $locale, string $word): bool
+    {
+        if ($word === '') {
             return false;
         }
 
-        for ($j = $index - 1; $j >= 0 && trim($characters[$j]) === ''; $j--) {
+        if (isset(self::$starts[$locale][$word])) {
+            return self::$starts[$locale][$word];
         }
 
-        return $j < 0 || preg_match('/[\d\/½⅓⅔¼¾]/u', $characters[$j]) !== 1;
+        if (count(self::$starts[$locale] ?? []) >= self::MEMO_LIMIT) {
+            self::$starts[$locale] = [];
+        }
+
+        return self::$starts[$locale][$word] = LocalizedUnitNames::symbolFor($word, $locale) === null
+            && (self::parsed($formatter, $locale, $word)[1] ?? 0) > 0;
+    }
+
+    /**
+     * ICU's reading of the text: the number and how many characters it took, or null.
+     *
+     * @return array{float|int, int}|null
+     */
+    private static function parsed(NumberFormatter $formatter, string $locale, string $text): ?array
+    {
+        if (array_key_exists($text, self::$parsed[$locale] ?? [])) {
+            return self::$parsed[$locale][$text];
+        }
+
+        if (count(self::$parsed[$locale] ?? []) >= self::MEMO_LIMIT) {
+            self::$parsed[$locale] = [];
+        }
+
+        $position = 0;
+        $value = $formatter->parse($text, NumberFormatter::TYPE_DOUBLE, $position);
+
+        return self::$parsed[$locale][$text] = $value === false ? null : [$value, (int) $position];
     }
 
     /**
@@ -234,10 +346,9 @@ final class LocalizedNumberWords
             return null;
         }
 
-        $position = 0;
-        $value = $formatter->parse($number, NumberFormatter::TYPE_DOUBLE, $position);
+        $parsed = self::parsed($formatter, $locale, $number);
 
-        return $value !== false && $position === mb_strlen($number) ? self::format($value) : null;
+        return $parsed !== null && $parsed[1] === mb_strlen($number) ? self::format($parsed[0]) : null;
     }
 
     /**
@@ -274,7 +385,7 @@ final class LocalizedNumberWords
         $locale = str_replace('-', '_', $locale);
 
         if (! isset(self::$formatters[$locale])) {
-            $formatter = new NumberFormatter($locale, NumberFormatter::SPELLOUT);
+            $formatter = LocalizedNumbers::formatter($locale, NumberFormatter::SPELLOUT);
             $formatter->setAttribute(NumberFormatter::LENIENT_PARSE, 1);
             self::$formatters[$locale] = $formatter;
         }

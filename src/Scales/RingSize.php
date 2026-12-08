@@ -6,6 +6,7 @@ namespace Unitary\Scales;
 
 use Brick\Math\BigRational;
 use Brick\Math\RoundingMode;
+use Unitary\Exceptions\InvalidArgumentException;
 use Unitary\Exceptions\ParseException;
 use Unitary\Parsing\NumberParser;
 use Unitary\Quantity;
@@ -52,7 +53,13 @@ final readonly class RingSize implements Scale
             throw ParseException::cannotParse($text, 'ring size', 'UK sizes are letters');
         }
 
-        return new self($value, $system ?? RingSizeSystem::US);
+        $system ??= RingSizeSystem::US;
+
+        if ($system === RingSizeSystem::US ? $value->isNegative() : ! $value->isPositive()) {
+            throw ParseException::cannotParse($text, 'ring size', $system === RingSizeSystem::US ? 'US sizes start at 0' : 'ISO sizes are positive circumferences in millimeters');
+        }
+
+        return new self($value, $system);
     }
 
     /**
@@ -86,9 +93,18 @@ final readonly class RingSize implements Scale
         );
     }
 
+    /**
+     * @throws InvalidArgumentException when the size has no equivalent in the other system
+     */
     public function to(RingSizeSystem|string $system): self
     {
-        return self::fromCircumference($this->circumference(), $system instanceof RingSizeSystem ? $system : RingSizeSystem::fromName($system));
+        $system = $system instanceof RingSizeSystem ? $system : RingSizeSystem::fromName($system);
+
+        try {
+            return self::fromCircumference($this->circumference(), $system);
+        } catch (ParseException) {
+            throw new InvalidArgumentException(sprintf('%s has no %s equivalent: UK ring sizes run from A to Z', $this->toString(), $system->value));
+        }
     }
 
     /**

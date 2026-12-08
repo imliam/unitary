@@ -41,3 +41,18 @@ dumpType(Quantity::of(30, 'degC')->minus(Quantity::of(10, 'degC')));
 dumpType(Quantity::of(5, 'delta C')->plus(Quantity::of(20, 'degF')));
 dumpType(Quantity::of(20, 'delta C')->to('degF'));
 dumpType(Quantity::of(20, 'degC')->plus(Quantity::of(5, 'degF')));
+
+Quantity::of(1, 'dB')->power(2);
+Quantity::of(1, 'pH')->power(2);
+dumpType(Quantity::of(unit: 'kg', value: '5'));
+dumpType(convert(unit: 'kg', value: '5'));
+dumpType(\Unitary\Unitary::quantity(unit: 'm', value: '3'));
+convert(unit: 'florbs', value: 5);
+dumpType(convert('5 kg', null));
+convert('5 florbs', null);
+\Unitary\Unitary::unit('florbs');
+convert(1e400, 'kg');
+dumpType(Quantity::parse('1,5 kg', 'de'));
+dumpType(\Unitary\Unitary::unit('km/h'));
+Quantity::of(1, 'dB')->multipliedBy(Quantity::of(2, 'm'));
+Quantity::of(1, 'dB')->plus(Quantity::of(2, 'dB'));

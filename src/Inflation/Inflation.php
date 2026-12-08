@@ -10,6 +10,7 @@ use DateTimeImmutable;
 use DateTimeInterface;
 use Throwable;
 use Unitary\Currency\Currency;
+use Unitary\Exceptions\ParseException;
 use Unitary\Quantity;
 
 /**
@@ -18,9 +19,11 @@ use Unitary\Quantity;
  *     Inflation::adjust(Quantity::of(100, 'GBP'), 1970);          // in today's money
  *     Inflation::adjust(Quantity::of(100, 'USD'), 1950, 2020);    // in 2020 dollars
  *
- * Years use the annual average; dates use that month's figure. "Today" is
- * the most recent published month. USD uses the BLS CPI-U and GBP the ONS
- * long-run RPI; register other indexes with Inflation::register().
+ * Years use the annual average; dates use that month's figure. A year that
+ * isn't over yet uses the average of its published months, so it's compared
+ * like any other year. "Today" (no date, or a date after the latest published
+ * month) is the most recent published month. USD uses the BLS CPI-U and GBP
+ * the ONS long-run RPI; register other indexes with Inflation::register().
  */
 final class Inflation
 {
@@ -95,6 +98,7 @@ final class Inflation
      * @param  Closure(string): (Quantity<\Unitary\Unit>|null)  $parseQuantity
      *
      * @throws InflationDataUnavailableException when the phrase matches but no data covers it
+     * @throws ParseException when a period isn't a real month, like "2020-13"
      *
      * @return ?\Unitary\Quantity<\Unitary\Unit>
      */
@@ -129,7 +133,17 @@ final class Inflation
 
     private static function period(string $text): int|DateTimeImmutable
     {
-        return strlen($text) === 4 ? (int) $text : new DateTimeImmutable($text.'-01');
+        if (strlen($text) === 4) {
+            return (int) $text;
+        }
+
+        $date = DateTimeImmutable::createFromFormat('!Y-m-d', $text.'-01');
+
+        if ($date === false || $date->format('Y-m') !== $text) {
+            throw ParseException::cannotParse($text, 'month', 'write it as YYYY-MM, like 2020-06');
+        }
+
+        return $date;
     }
 
     /**
@@ -143,16 +157,41 @@ final class Inflation
 
         if ($period instanceof DateTimeInterface) {
             $year = (int) $period->format('Y');
+            $month = $period->format('Y-m');
 
             return $index->value($year, (int) $period->format('n'))
                 ?? $index->value($year)
-                ?? throw InflationDataUnavailableException::noFigure($index, $period->format('Y-m'));
+                ?? ($month > $index->latestPeriod() && $month <= date('Y-m') ? $index->latest() : null)
+                ?? throw InflationDataUnavailableException::noFigure($index, $month);
         }
 
-        // The current year has no annual average yet, so use its latest month.
+        // A year that isn't over has no annual average yet: average the months
+        // published so far, so it's compared like other years' averages. A
+        // period after the latest figure, but not in the future, is "today".
         return $index->value($period)
-            ?? ($period === $index->latestYear() ? $index->latest() : null)
+            ?? self::monthlyAverage($index, $period)
+            ?? ($period >= $index->latestYear() && $period <= max($index->latestYear(), (int) date('Y')) ? $index->latest() : null)
             ?? throw InflationDataUnavailableException::noFigure($index, (string) $period);
+    }
+
+    /**
+     * The mean of a year's published monthly figures, or null when it has none.
+     */
+    private static function monthlyAverage(PriceIndex $index, int $year): ?BigRational
+    {
+        $sum = BigRational::zero();
+        $count = 0;
+
+        for ($month = 1; $month <= 12; $month++) {
+            $value = $index->value($year, $month);
+
+            if ($value !== null) {
+                $sum = $sum->plus($value);
+                $count++;
+            }
+        }
+
+        return $count === 0 ? null : $sum->dividedBy($count);
     }
 
     /**

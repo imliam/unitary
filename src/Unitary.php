@@ -75,8 +75,9 @@ final class Unitary
         return self::converter()->understands($input, $allowLabels);
     }
 
-    /** A quantity from a number and unit, or from freeform text such as "5 ft 11 in". */
     /**
+     * A quantity from a number and unit, or from freeform text such as "5 ft 11 in".
+     *
      * @return \Unitary\Quantity<\Unitary\Unit>
      */
     public static function quantity(BigNumber|int|float|string $value, Unit|string|null $unit = null): Quantity

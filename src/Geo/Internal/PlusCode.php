@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Unitary\Geo\Internal;
 
-use InvalidArgumentException;
+use Unitary\Exceptions\InvalidArgumentException;
 
 /**
  * Open Location Code ("plus codes"), following the reference implementation's

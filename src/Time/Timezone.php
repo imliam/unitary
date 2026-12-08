@@ -16,36 +16,30 @@ use Unitary\Exceptions\ParseException;
  * Accepted forms, tried in order:
  *  - UTC aliases: "UTC", "GMT", "UT", "Z"
  *  - UTC offsets: "+05:30", "-0800", "+01", "UTC+1", "GMT-5", "UTC+05:30"
- *  - Abbreviations: "EST", "PDT", "BST"... (see ABBREVIATIONS). These resolve to a
- *    representative IANA zone rather than a fixed offset, so DST is applied by date.
+ *  - Standard and daylight abbreviations: "EST", "PDT", "BST"... (see FIXED_OFFSETS).
+ *    Each names one offset by definition, so "EST" is -05:00 even in July.
+ *  - Generic abbreviations ("ET", "PT") and abbreviations of zones without DST ("JST",
+ *    "IST"): these resolve to a representative IANA zone (see ABBREVIATIONS).
  *  - Canonical IANA identifiers, case-insensitively: "europe/london"
  *  - Curated city and country names: "San Francisco", "Mumbai", "UK", "Japan"
  *  - Backward-compatible IANA identifiers: "US/Eastern", "GB"
- *  - The last segment of any IANA identifier: "Tokyo", "new york", "Sao Paulo", "São Paulo"
+ *  - The last segment of any IANA identifier: "Tokyo", "new york", "Sao Paulo", "São Paulo",
+ *    including backward-compatible links: "Calcutta", "Arizona"
  */
 final class Timezone
 {
     /**
-     * Abbreviation => representative IANA zone. Abbreviations are ambiguous by nature,
-     * so this picks the most common meaning in English usage (e.g. IST is India, not
-     * Ireland or Israel; CST is US Central, not China).
+     * Abbreviation => representative IANA zone, for generic abbreviations that follow
+     * DST ("ET" is EST in winter and EDT in summer) and for zones that don't observe DST.
+     * Abbreviations are ambiguous by nature, so this picks the most common meaning in
+     * English usage (e.g. IST is India, not Ireland or Israel).
      */
     public const ABBREVIATIONS = [
-        'ET' => 'America/New_York', 'EST' => 'America/New_York', 'EDT' => 'America/New_York',
-        'CT' => 'America/Chicago', 'CST' => 'America/Chicago', 'CDT' => 'America/Chicago',
-        'MT' => 'America/Denver', 'MST' => 'America/Denver', 'MDT' => 'America/Denver',
-        'PT' => 'America/Los_Angeles', 'PST' => 'America/Los_Angeles', 'PDT' => 'America/Los_Angeles',
-        'AKST' => 'America/Anchorage', 'AKDT' => 'America/Anchorage',
-        'HST' => 'Pacific/Honolulu', 'HDT' => 'Pacific/Honolulu',
-        'AST' => 'America/Halifax', 'ADT' => 'America/Halifax',
-        'NST' => 'America/St_Johns', 'NDT' => 'America/St_Johns',
+        'ET' => 'America/New_York', 'CT' => 'America/Chicago',
+        'MT' => 'America/Denver', 'PT' => 'America/Los_Angeles',
+        'HST' => 'Pacific/Honolulu',
         'BRT' => 'America/Sao_Paulo',
         'ART' => 'America/Argentina/Buenos_Aires',
-        'CLT' => 'America/Santiago', 'CLST' => 'America/Santiago',
-        'BST' => 'Europe/London',
-        'WET' => 'Europe/Lisbon', 'WEST' => 'Europe/Lisbon',
-        'CET' => 'Europe/Paris', 'CEST' => 'Europe/Paris',
-        'EET' => 'Europe/Athens', 'EEST' => 'Europe/Athens',
         'MSK' => 'Europe/Moscow',
         'SAST' => 'Africa/Johannesburg',
         'WAT' => 'Africa/Lagos',
@@ -63,9 +57,29 @@ final class Timezone
         'JST' => 'Asia/Tokyo',
         'KST' => 'Asia/Seoul',
         'AWST' => 'Australia/Perth',
-        'ACST' => 'Australia/Adelaide', 'ACDT' => 'Australia/Adelaide',
-        'AEST' => 'Australia/Sydney', 'AEDT' => 'Australia/Sydney',
-        'NZST' => 'Pacific/Auckland', 'NZDT' => 'Pacific/Auckland',
+    ];
+
+    /**
+     * Abbreviations that name a standard or daylight time, and so one fixed UTC offset:
+     * "EST" is -05:00 whatever the date, and "EDT" is -04:00.
+     */
+    public const FIXED_OFFSETS = [
+        'EST' => '-05:00', 'EDT' => '-04:00',
+        'CST' => '-06:00', 'CDT' => '-05:00',
+        'MST' => '-07:00', 'MDT' => '-06:00',
+        'PST' => '-08:00', 'PDT' => '-07:00',
+        'AKST' => '-09:00', 'AKDT' => '-08:00',
+        'HDT' => '-09:00',
+        'AST' => '-04:00', 'ADT' => '-03:00',
+        'NST' => '-03:30', 'NDT' => '-02:30',
+        'CLT' => '-04:00', 'CLST' => '-03:00',
+        'BST' => '+01:00',
+        'WET' => '+00:00', 'WEST' => '+01:00',
+        'CET' => '+01:00', 'CEST' => '+02:00',
+        'EET' => '+02:00', 'EEST' => '+03:00',
+        'ACST' => '+09:30', 'ACDT' => '+10:30',
+        'AEST' => '+10:00', 'AEDT' => '+11:00',
+        'NZST' => '+12:00', 'NZDT' => '+13:00',
     ];
 
     /**
@@ -157,6 +171,15 @@ final class Timezone
     private static ?array $segments = null;
 
     /**
+     * Last segments of backward-compatible links that are everyday words or vague
+     * regions ("Brazil/East", "Mexico/General", "US/Pacific"), so they aren't indexed.
+     */
+    private const VAGUE_SEGMENTS = [
+        'north', 'south', 'east', 'west', 'general', 'continental', 'central',
+        'eastern', 'mountain', 'pacific', 'atlantic', 'universal', 'zulu', 'factory',
+    ];
+
+    /**
      * @throws ParseException
      */
     public static function resolve(string|DateTimeZone $zone): DateTimeZone
@@ -174,6 +197,12 @@ final class Timezone
 
         if ($zone === '') {
             return null;
+        }
+
+        $fixed = self::fixedOffsetZone($zone);
+
+        if ($fixed !== null) {
+            return $fixed;
         }
 
         $identifier = self::identifierFor($zone);
@@ -203,6 +232,44 @@ final class Timezone
         $at ??= new DateTimeImmutable();
 
         return self::resolve($to)->getOffset($at) - self::resolve($from)->getOffset($at);
+    }
+
+    /**
+     * Whether $abbreviation is an everyday English word ("cat", "eat") that's only read
+     * as a timezone when written in upper case.
+     *
+     * @internal
+     */
+    public static function isWordlike(string $abbreviation): bool
+    {
+        return in_array(strtoupper($abbreviation), self::WORDLIKE_ABBREVIATIONS, true);
+    }
+
+    /**
+     * A zone with the abbreviation's fixed offset. PHP's own abbreviation zones are
+     * used where they agree, so the result still formats as "EST".
+     */
+    private static function fixedOffsetZone(string $zone): ?DateTimeZone
+    {
+        $upper = strtoupper($zone);
+        $offset = self::FIXED_OFFSETS[$upper] ?? null;
+
+        if ($offset === null) {
+            return null;
+        }
+
+        $seconds = (str_starts_with($offset, '-') ? -1 : 1) * ((int) substr($offset, 1, 2) * 3600 + (int) substr($offset, 4, 2) * 60);
+
+        try {
+            $abbreviation = new DateTimeZone($upper);
+
+            if ($abbreviation->getOffset(new DateTimeImmutable('@0')) === $seconds) {
+                return $abbreviation;
+            }
+        } catch (Exception) {
+        }
+
+        return new DateTimeZone($offset);
     }
 
     private static function identifierFor(string $zone): ?string
@@ -306,14 +373,24 @@ final class Timezone
         if (self::$segments === null) {
             self::$segments = [];
 
-            foreach (DateTimeZone::listIdentifiers() as $identifier) {
+            // Canonical identifiers first, so they win over backward-compatible links.
+            $identifiers = array_unique([
+                ...DateTimeZone::listIdentifiers(),
+                ...DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC),
+            ]);
+
+            foreach ($identifiers as $identifier) {
                 $parts = explode('/', $identifier);
 
-                if (count($parts) < 2) {
+                if (count($parts) < 2 || $parts[0] === 'Etc') {
                     continue;
                 }
 
-                self::$segments[self::normalize(end($parts))] ??= $identifier;
+                $segment = self::normalize(end($parts));
+
+                if (! in_array($segment, self::VAGUE_SEGMENTS, true)) {
+                    self::$segments[$segment] ??= $identifier;
+                }
             }
         }
 

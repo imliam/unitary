@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace Unitary\Color;
 
+use Unitary\Color\Internal\GamutMap;
 use Unitary\Exceptions\ParseException;
 
 /**
- * 8-bit sRGB written as hex. Converting into this space rounds and clamps each channel to 0-255,
- * so out-of-gamut colors are clipped.
+ * 8-bit sRGB written as hex. Converting into this space maps out-of-gamut colors into sRGB
+ * with the CSS Color 4 gamut-mapping algorithm (see {@see GamutMap}), then rounds each channel.
  */
 final readonly class Hex extends SrgbColor
 {
@@ -26,7 +27,8 @@ final readonly class Hex extends SrgbColor
      */
     public static function fromString(string $hex): self
     {
-        $digits = ltrim(trim($hex), '#');
+        $hex = trim($hex);
+        $digits = str_starts_with($hex, '#') ? substr($hex, 1) : $hex;
 
         if (! ctype_xdigit($digits) || ! in_array(strlen($digits), [3, 4, 6, 8], true)) {
             throw ParseException::cannotParse($hex, 'hex color');
@@ -76,7 +78,8 @@ final readonly class Hex extends SrgbColor
 
     protected static function fromSrgb(array $rgb, float $alpha): static
     {
-        $byte = static fn (float $channel): int => (int) round(max(0.0, min(1.0, $channel)) * 255);
+        $rgb = GamutMap::toSrgb($rgb);
+        $byte = static fn (float $channel): int => (int) round($channel * 255);
 
         return new self($byte($rgb[0]), $byte($rgb[1]), $byte($rgb[2]), $alpha);
     }

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Unitary\Geo\Internal;
 
-use InvalidArgumentException;
+use Unitary\Exceptions\InvalidArgumentException;
 
 /**
  * Universal Transverse Mercator on WGS84 using Krüger's n-series to n⁶
@@ -30,7 +30,7 @@ final class Utm
     public static function fromLatLng(float $lat, float $lng): array
     {
         if ($lat < -80 || $lat > 84) {
-            throw new InvalidArgumentException('UTM is only defined between 80°S and 84°N');
+            throw new InvalidArgumentException(sprintf('%s, %s is outside UTM and MGRS, which only cover latitudes from 80°S to 84°N (the polar regions use UPS, which isn\'t supported)', $lat, $lng));
         }
 
         $zone = (int) floor(($lng + 180) / 6) + 1;

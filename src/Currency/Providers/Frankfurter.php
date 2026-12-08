@@ -35,6 +35,11 @@ final class Frankfurter extends RateTableProvider implements HistoricalExchangeR
         return 'Frankfurter';
     }
 
+    protected function cacheIdentity(): array
+    {
+        return ['url' => rtrim($this->baseUrl, '/')];
+    }
+
     public function rateAt(Currency $from, Currency $to, DateTimeInterface $date): ExchangeRate
     {
         return $this->tableAt($date)->rate($from, $to);
@@ -54,8 +59,6 @@ final class Frankfurter extends RateTableProvider implements HistoricalExchangeR
     private function tableFrom(string $path): RateTable
     {
         $data = $this->getJson(rtrim($this->baseUrl, '/').'/'.$path.'?base=EUR');
-        $date = is_string($data['date'] ?? null) ? new DateTimeImmutable($data['date']) : null;
-
-        return RateTable::fromRaw(Currency::EUR, self::arrayAt($data, 'rates', $this->name()), $date, $this->name());
+        return RateTable::fromRaw(Currency::EUR, self::arrayAt($data, 'rates', $this->name()), RateTable::date($data['date'] ?? null), $this->name());
     }
 }

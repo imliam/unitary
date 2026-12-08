@@ -7,7 +7,7 @@ namespace Unitary\Support;
 use Brick\Math\BigDecimal;
 use Brick\Math\BigRational;
 use Brick\Math\RoundingMode;
-use InvalidArgumentException;
+use Unitary\Exceptions\ArithmeticException;
 
 /**
  * Natural logarithms and exponentials to PRECISION decimal places, for
@@ -22,11 +22,34 @@ final class Transcendental
 
     private const GUARD = 10;
 
-    /** baseˣ, exact for integer x. */
+    /**
+     * baseˣ, exact for integer x. A negative base only has a real answer for whole powers and
+     * roots with an odd denominator: (-8)^(1/3) is -2, but (-1)^(1/2) throws.
+     *
+     * @throws ArithmeticException
+     */
     public static function power(string $base, BigRational $exponent): BigRational
     {
-        if ($base !== 'e' && $exponent->getDenominator()->isEqualTo(1)) {
-            return Exact::power(BigRational::of($base), $exponent->getNumerator()->toInt());
+        if ($base !== 'e') {
+            $number = BigRational::of($base);
+
+            if ($exponent->getDenominator()->isEqualTo(1)) {
+                return self::integerPower($number, $exponent);
+            }
+
+            if ($number->isZero()) {
+                return $exponent->isPositive() ? BigRational::zero() : throw ArithmeticException::divisionByZero();
+            }
+
+            if ($number->isNegative()) {
+                if ($exponent->getDenominator()->isEven()) {
+                    throw new ArithmeticException(sprintf('%s to the power of %s has no real answer', $base, $exponent));
+                }
+
+                $magnitude = self::power((string) $number->negated(), $exponent);
+
+                return $exponent->getNumerator()->isOdd() ? $magnitude->negated() : $magnitude;
+            }
         }
 
         // baseˣ = 10ⁿ × 10ᶠ with n whole and f in [0, 1), keeping relative precision for huge and tiny results.
@@ -34,6 +57,11 @@ final class Transcendental
         $decades = $exponent->toScale(self::scale(), RoundingMode::HalfEven)->multipliedBy($lnBase)
             ->dividedBy(self::ln10(), self::scale(), RoundingMode::HalfEven);
         $whole = $decades->toScale(0, RoundingMode::Floor);
+
+        if ($whole->abs()->isGreaterThan(Exact::MAX_DIGITS)) {
+            throw ArithmeticException::tooLarge('power');
+        }
+
         $fraction = $decades->minus($whole);
 
         $mantissa = self::exp($fraction->multipliedBy(self::ln10())->toScale(self::scale(), RoundingMode::HalfEven));
@@ -41,11 +69,31 @@ final class Transcendental
         return self::round($mantissa)->multipliedBy(Exact::power(BigRational::ten(), $whole->toBigInteger()->toInt()));
     }
 
+    /**
+     * baseⁿ for a whole n that may be too large for an int when the base is 0, 1 or -1.
+     */
+    private static function integerPower(BigRational $base, BigRational $exponent): BigRational
+    {
+        Exact::assertPowerSize($base, $exponent);
+        $n = $exponent->getNumerator();
+
+        if ($n->isGreaterThan(PHP_INT_MAX) || $n->isLessThan(PHP_INT_MIN)) {
+            // Only 0, 1 and -1 get past the size check with an exponent this large.
+            return match (true) {
+                $base->isZero() => $n->isPositive() ? BigRational::zero() : throw ArithmeticException::divisionByZero(),
+                $base->isNegative() && $n->isOdd() => BigRational::of(-1),
+                default => BigRational::one(),
+            };
+        }
+
+        return Exact::power($base, $n->toInt());
+    }
+
     /** log_base(x), exact when x is an integer power of the base. */
     public static function log(string $base, BigRational $value): BigRational
     {
         if ($value->isNegativeOrZero()) {
-            throw new InvalidArgumentException('Logarithms are only defined for positive values');
+            throw new ArithmeticException('Logarithms are only defined for positive values');
         }
 
         $result = $base === 'e'
@@ -65,6 +113,11 @@ final class Transcendental
 
     private static function ln(BigRational $value): BigDecimal
     {
+        // ln 0 is -∞ and ln of a negative number isn't real; the loops below would never end.
+        if ($value->isNegativeOrZero()) {
+            throw new ArithmeticException('Logarithms are only defined for positive values');
+        }
+
         $scale = self::scale();
 
         // x = m × 10ᵏ with m in [1, 10), so tiny and huge values keep their precision.

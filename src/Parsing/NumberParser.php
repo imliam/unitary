@@ -24,6 +24,12 @@ final class NumberParser
     ];
 
     /**
+     * The largest power of ten a written number may have: "1e1000" is fine, "1e1001" isn't.
+     * Bigger exponents can't be measurements and would take minutes or all memory to expand.
+     */
+    public const MAX_EXPONENT = 1000;
+
+    /**
      * A regex fragment (no delimiters, uses named groups) matching an unsigned number.
      */
     public const PATTERN = '(?:'
@@ -35,10 +41,22 @@ final class NumberParser
 
     public static function parse(BigNumber|int|float|string $value): BigRational
     {
-        return self::tryParse($value) ?? throw ParseException::cannotParse((string) $value, 'number');
+        return self::read($value) ?? throw ParseException::cannotParse(self::describe($value), 'number');
     }
 
     public static function tryParse(BigNumber|int|float|string $value): ?BigRational
+    {
+        try {
+            return self::read($value);
+        } catch (ParseException) {
+            return null;
+        }
+    }
+
+    /**
+     * @throws ParseException when the text is a number that can't be used, like "1/0" or "1e5000".
+     */
+    private static function read(BigNumber|int|float|string $value): ?BigRational
     {
         if ($value instanceof BigNumber) {
             return $value->toBigRational();
@@ -90,6 +108,12 @@ final class NumberParser
     {
         $digits = str_replace(',', '', $matches['dec'] ?? '0');
         $exponent = ($matches['exp'] ?? '') !== '' ? 'e'.$matches['exp'] : '';
+        $magnitude = ltrim($matches['exp'] ?? '', '+-0');
+
+        if (strlen($magnitude) > strlen((string) self::MAX_EXPONENT) || (int) $magnitude > self::MAX_EXPONENT) {
+            throw ParseException::cannotParse($matches[0] ?? $digits.$exponent, 'number', sprintf('the exponent is larger than %d', self::MAX_EXPONENT));
+        }
+
         $number = BigRational::of($digits.$exponent);
 
         if (($matches['vulgar'] ?? '') !== '') {
@@ -124,6 +148,16 @@ final class NumberParser
         }
 
         return max(1, strlen($digits));
+    }
+
+    /** Text for a value in an error message, without PHP warning about NAN or INF. */
+    private static function describe(BigNumber|int|float|string $value): string
+    {
+        return match (true) {
+            is_float($value) && is_nan($value) => 'NAN',
+            is_float($value) && is_infinite($value) => $value > 0 ? 'INF' : '-INF',
+            default => (string) $value,
+        };
     }
 
     private static function floatToString(float $value): string

@@ -10,6 +10,7 @@ use Unitary\CompoundUnit;
 use Unitary\Converter;
 use Unitary\Currency\Currency;
 use Unitary\Dimension;
+use Unitary\Exceptions\ArithmeticException;
 use Unitary\Exceptions\ParseException;
 use Unitary\Parsing\NumberParser;
 use Unitary\Parsing\NumberWords;
@@ -48,6 +49,12 @@ final class Evaluator
     ];
 
     private const UNARY_PRECEDENCE = 28;
+
+    /** The most decimal places round(), floor() and ceil() will round to. */
+    private const MAX_PLACES = NumberParser::MAX_EXPONENT;
+
+    /** The largest whole power a quantity with a unit may be raised to: m^1000 is already absurd. */
+    private const MAX_UNIT_POWER = 1000;
 
     /** @var list<Token> */
     private array $tokens = [];
@@ -209,6 +216,11 @@ final class Evaluator
         }
 
         $written = ($m['dec'] ?? '') !== '' && ($m['vulgar'] ?? '') === '' ? $m['dec'].(($m['exp'] ?? '') !== '' ? 'e'.$m['exp'] : '') : null;
+
+        // "5e m" is a number with its exponent missing, not 5 e⋅m.
+        if (preg_match('/\G[eE][-+]?(?![\p{L}\d])/u', $text, $_, 0, $offset + strlen($m[0]))) {
+            throw ParseException::cannotParse($text, 'expression', 'the exponent is missing its digits');
+        }
 
         return [[NumberParser::fromMatches(['sign' => ''] + $m), $written === null ? null : NumberParser::significantFigures($written)], $offset + strlen($m[0])];
     }
@@ -423,11 +435,17 @@ final class Evaluator
 
         $this->expect(')', $expression);
         $first = $arguments[0];
-        $places = isset($arguments[1]) && in_array($function, ['round', 'floor', 'ceil'], true) ? $this->scalar($arguments[1])->toBigInteger()->toInt() : 0;
+        $places = isset($arguments[1]) && in_array($function, ['round', 'floor', 'ceil'], true) ? $this->scalar($arguments[1])->toBigInteger() : null;
 
-        if ($places < 0) {
+        if ($places?->isNegative() === true) {
             throw ParseException::cannotParse($expression, 'expression', sprintf('%s() needs a non-negative number of decimal places', $function));
         }
+
+        if ($places?->isGreaterThan(self::MAX_PLACES) === true) {
+            throw ArithmeticException::tooLarge('number of decimal places');
+        }
+
+        $places = $places === null ? 0 : max(0, $places->toInt());
 
         $rounded = fn (RoundingMode $mode) => new Quantity($first->value()->toScale($places, $mode)->toBigRational(), $first->unit(), $this->converter);
 
@@ -535,7 +553,20 @@ final class Evaluator
         $power = $this->scalar($exponent);
 
         if ($power->getDenominator()->isEqualTo(1)) {
-            return $base->power($power->getNumerator()->toInt());
+            $whole = $power->getNumerator();
+
+            // A plain 0, 1 or -1 may have any power; anything else must stay a workable size.
+            if ($this->isRatio($base) && $whole->abs()->isGreaterThan(self::MAX_UNIT_POWER)) {
+                return $this->plain(Transcendental::power((string) $this->scalar($base), $power));
+            }
+
+            if ($whole->abs()->isGreaterThan(self::MAX_UNIT_POWER)) {
+                throw ArithmeticException::tooLarge('power');
+            }
+
+            Exact::assertPowerSize($base->value(), $whole);
+
+            return $base->power($whole->toInt());
         }
 
         if (! $this->isRatio($base)) {

@@ -54,10 +54,12 @@ it('uses the USGS density for water', function () {
         ->and(substance('1 gal water', 'lb'))->toBe('8.3454044520193318067 lb');
 });
 
-it('converts fuel volumes to energy', function () {
-    expect(substance('1 gal of gasoline', 'kWh'))->toBe('33.705 kWh')
-        ->and(substance('1 gallon of petrol', 'kWh'))->toBe('33.705 kWh')
-        ->and(substance('1 gal diesel', 'BTU'))->toBe('128488 BTU')
+it('converts fuel volumes to energy on one basis, the EPA hub\'s higher heating values', function () {
+    // EPA GHG Emission Factors Hub 2025, Table 1: Motor Gasoline 0.125 MMBtu/gal,
+    // Distillate Fuel Oil No. 2 0.138 MMBtu/gal, Kerosene 0.135 MMBtu/gal.
+    expect(substance('1 gal of gasoline', 'BTU'))->toBe('125000 BTU')
+        ->and(substance('1 gallon of petrol', 'kWh'))->toBe('36.633883771527777778 kWh')
+        ->and(substance('1 gal diesel', 'BTU'))->toBe('138000 BTU')
         ->and(substance('1 gal kerosene', 'BTU'))->toBe('135000 BTU')
         ->and(substance('1 L of paraffin', 'MJ'))->toBe('37.626696441778710329 MJ');
 });
@@ -65,8 +67,9 @@ it('converts fuel volumes to energy', function () {
 it('converts fuel volumes to combustion CO2 per the EPA', function (string $input, string $target, string $expected) {
     expect(substance($input, $target))->toBe($expected);
 })->with([
-    ['1 gal gasoline', 'kg CO2', '8.887 kg'],
-    ['1 gal of diesel', 'kg CO₂', '10.18 kg'],
+    // EPA GHG Emission Factors Hub 2025, Table 2: Motor Gasoline 8.78, Diesel Fuel 10.21 kg/gal.
+    ['1 gal gasoline', 'kg CO2', '8.78 kg'],
+    ['1 gal of diesel', 'kg CO₂', '10.21 kg'],
     ['1 gal jet fuel', 'kg of CO2', '9.75 kg'],
     ['1 gal heating oil', 'kg carbon dioxide', '10.21 kg'],
     ['1 gal propane', 'kg CO2e', '5.72 kg'],
@@ -75,7 +78,7 @@ it('converts fuel volumes to combustion CO2 per the EPA', function (string $inpu
 ]);
 
 it('converts energy back into fuel volume', function () {
-    $energy = Unitary::converter()->quantity('33.705', 'kWh');
+    $energy = Unitary::converter()->quantity('125000', 'BTU');
 
     expect(SubstanceConverter::convert($energy, Substances::find('gasoline') ?? throw new RuntimeException(), 'gal')->toString())->toBe('1 gal');
 });
@@ -90,7 +93,7 @@ it('round-trips volume, mass and energy exactly', function () {
 
 it('explains missing properties', function () {
     expect(fn () => substance('1 cup flour', 'kWh'))->toThrow(SubstanceException::class, 'No energy content is known for all-purpose flour')
-        ->and(fn () => substance('1 gal gasoline', 'kg'))->toThrow(SubstanceException::class, 'No density is known for gasoline')
+        ->and(fn () => substance('1 cup of glucose', 'kg'))->toThrow(SubstanceException::class, 'No density is known for glucose')
         ->and(fn () => substance('1 cup sugar', 'kg CO2'))->toThrow(SubstanceException::class, 'No CO₂ emission factor is known for granulated sugar')
         ->and(fn () => substance('1 cup sugar', 'm'))->toThrow(SubstanceException::class, 'Cannot convert volume of granulated sugar to length');
 });
@@ -135,11 +138,36 @@ it('accepts custom substances', function () {
         ->and(Substances::find('sand'))->toBeInstanceOf(Substance::class);
 });
 
-it('reports energy bases', function () {
-    expect(Substances::find('gasoline')?->energyBasis)->toContain('MPGe')
-        ->and(Substances::find('diesel')?->energyBasis)->toContain('lower heating value')
-        ->and(Substances::find('kerosene')?->energyBasis)->toContain('higher heating value')
+it('reports one energy basis for every fuel', function () {
+    $fuels = array_filter(Substances::all(), fn (Substance $substance) => $substance->energy !== null);
+
+    expect($fuels)->not->toBeEmpty()
         ->and(Substances::find('kerosene')?->energy)->toBeInstanceOf(Quantity::class);
+
+    foreach ($fuels as $fuel) {
+        expect($fuel->energyBasis)->toStartWith('higher heating value (EPA GHG Emission Factors Hub, Table 1');
+    }
+});
+
+it('converts fuel volumes to mass with DESNZ densities', function (string $input, string $target, string $expected) {
+    expect(substance($input, $target))->toBe($expected);
+})->with([
+    // DESNZ 2025 "Fuel properties": petrol 1348 litres/tonne, diesel 1204, propane 1942, bioethanol 794 kg/m³.
+    ['1348 l of petrol', 'kg', '1000 kg'],
+    ['1 l of petrol', 'kg', '0.74183976261127596439 kg'],
+    ['1204 L of diesel', 't', '1 t'],
+    ['1 kg of propane', 'L', '1.942 L'],
+    ['1000 L of ethanol', 'kg', '794 kg'],
+]);
+
+it('cites a source for every fuel property', function () {
+    foreach (Substances::all() as $substance) {
+        foreach (['density', 'energy', 'co2'] as $property) {
+            if ($substance->{$property} !== null) {
+                expect($substance->sources())->toHaveKey($property);
+            }
+        }
+    }
 });
 
 it('converts between molar and mass concentrations with a molar mass', function (string $input, string $target, string $expected) {

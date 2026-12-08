@@ -62,7 +62,10 @@ final class QuantityMethodReturnTypeExtension implements DynamicMethodReturnType
             case 'power':
                 $exponent = $argType === null ? null : UnitTypes::literal($argType);
 
-                return is_int($exponent) ? UnitTypes::quantityType($registry->canonical(CompoundUnit::power($unit, $exponent))) : null;
+                // dB², pH² and the like throw at runtime (QuantityDimensionRule reports it); no type here.
+                $powered = is_int($exponent) ? UnitTypes::combine('power', $unit, $exponent)[0] : null;
+
+                return $powered === null ? null : UnitTypes::quantityType($powered);
         }
 
         // multipliedBy / dividedBy another quantity of a known unit.
@@ -82,11 +85,9 @@ final class QuantityMethodReturnTypeExtension implements DynamicMethodReturnType
             };
         }
 
-        [$result] = UnitTypes::attempt(fn () => $registry->canonical($methodReflection->getName() === 'multipliedBy'
-            ? CompoundUnit::product($unit, $other)
-            : CompoundUnit::quotient($unit, $other)));
+        [$result] = UnitTypes::combine($methodReflection->getName() === 'multipliedBy' ? 'multipliedBy' : 'dividedBy', $unit, $other);
 
-        return $result instanceof \Unitary\Unit ? UnitTypes::quantityType(self::merged($result, $unit, $other)) : null;
+        return $result === null ? null : UnitTypes::quantityType(self::merged($result, $unit, $other));
     }
 
     /**

@@ -5,14 +5,19 @@ declare(strict_types=1);
 namespace Unitary\Laravel\Concerns;
 
 use Illuminate\Database\Eloquent\Builder;
-use InvalidArgumentException;
+use Unitary\Exceptions\InvalidArgumentException;
 use Unitary\Laravel\Casts\QuantityStorage;
+use Unitary\Laravel\Casts\QuantityWithUnitCast;
+use Unitary\Laravel\InvalidQuantityException;
 
 /**
  * Query scopes for attributes cast with QuantityCast or QuantityWithUnitCast.
  * Operands are converted to however the column is stored:
  *
  *     Parcel::whereQuantity('weight', '>', '5 lb')->orderByQuantity('weight')->get();
+ *
+ * Two-column casts for currencies, or without a dimension, can't be compared
+ * in SQL and throw InvalidQuantityException.
  *
  * @phpstan-require-extends \Illuminate\Database\Eloquent\Model
  */
@@ -80,6 +85,9 @@ trait HasQuantities
         return $query;
     }
 
+    /**
+     * @throws InvalidQuantityException when the column can't be compared across rows
+     */
     protected function quantityStorage(string $attribute): QuantityStorage
     {
         $cast = $this->getCasts()[$attribute] ?? null;
@@ -94,6 +102,9 @@ trait HasQuantities
             throw new InvalidArgumentException(sprintf('The %s attribute of %s is not cast to a quantity', $attribute, static::class));
         }
 
-        return new $class(...($arguments === '' ? [] : explode(',', $arguments)));
+        $storage = new $class(...($arguments === '' ? [] : explode(',', $arguments)));
+        $reason = $storage instanceof QuantityWithUnitCast ? $storage->whyNotComparable() : null;
+
+        return $reason === null ? $storage : throw InvalidQuantityException::notComparable($attribute, static::class, $reason);
     }
 }

@@ -79,7 +79,25 @@ final class UnitRegistry
         Units\Novelty\DndCurrency::class,
     ];
 
+    /**
+     * Text that means another unit when context calls for it, though never on its own:
+     * "5 oz in ml" is fluid ounces. Only exhaustive lookups include these.
+     */
+    private const CONTEXTUAL = ['oz' => 'fl oz', 'ounce' => 'fl oz', 'ounces' => 'fl oz'];
+
+    /** Lookups are remembered, up to this many, until a unit is registered. */
+    private const MEMO_LIMIT = 4096;
+
     private static ?self $default = null;
+
+    /** @var array<string, list<Unit>> */
+    private array $candidateMemo = [];
+
+    /** @var array<string, Unit|null> */
+    private array $resolveMemo = [];
+
+    /** @var array<string, array{string, string}>|null lower-case spelling => [display spelling, unit key] */
+    private ?array $spellings = null;
 
     /** @var list<Unit> */
     private array $units = [];
@@ -121,6 +139,10 @@ final class UnitRegistry
      */
     public function register(Unit ...$units): self
     {
+        $this->candidateMemo = [];
+        $this->resolveMemo = [];
+        $this->spellings = null;
+
         foreach ($units as $unit) {
             $this->units[] = $unit;
 
@@ -155,7 +177,11 @@ final class UnitRegistry
      */
     public function resolve(Unit|string $unit, ?Dimension $prefer = null): Unit
     {
-        return $this->tryResolve($unit, $prefer) ?? throw UnknownUnitException::for((string) (is_string($unit) ? $unit : $unit->symbol()));
+        if ($unit instanceof Unit) {
+            return $unit;
+        }
+
+        return $this->tryResolve($unit, $prefer) ?? throw UnknownUnitException::for($unit, $this->suggestions($unit));
     }
 
     public function tryResolve(Unit|string $unit, ?Dimension $prefer = null): ?Unit
@@ -164,6 +190,21 @@ final class UnitRegistry
             return $unit;
         }
 
+        $key = $unit."\0".($prefer === null ? '' : $prefer->value);
+
+        if (array_key_exists($key, $this->resolveMemo)) {
+            return $this->resolveMemo[$key];
+        }
+
+        if (count($this->resolveMemo) >= self::MEMO_LIMIT) {
+            $this->resolveMemo = [];
+        }
+
+        return $this->resolveMemo[$key] = $this->lookup($unit, $prefer);
+    }
+
+    private function lookup(string $unit, ?Dimension $prefer): ?Unit
+    {
         // With a preferred dimension, look past the first matching stage: "c" is the speed of
         // light, but when converting temperatures it should be read case-insensitively as °C.
         if ($prefer !== null) {
@@ -178,12 +219,87 @@ final class UnitRegistry
     }
 
     /**
+     * Known unit spellings closest to text that isn't a unit, best first, for "did you mean"
+     * hints: "kilometrs" → ["kilometers"]. One spelling per unit; empty when nothing is close.
+     *
+     * @return list<string>
+     */
+    public function suggestions(string $text, int $limit = 3): array
+    {
+        $needle = mb_strtolower(self::normalize($text));
+
+        if ($needle === '') {
+            return [];
+        }
+
+        $tolerance = max(1, intdiv(mb_strlen($needle), 3));
+        $best = [];
+
+        foreach ($this->suggestable() as $lower => [$spelling, $unit]) {
+            if (abs(strlen((string) $lower) - strlen($needle)) > $tolerance) {
+                continue;
+            }
+
+            $distance = levenshtein($needle, (string) $lower);
+
+            if ($distance <= $tolerance && (! isset($best[$unit]) || $distance < $best[$unit][1])) {
+                $best[$unit] = [$spelling, $distance];
+            }
+        }
+
+        uasort($best, fn (array $a, array $b) => $a[1] <=> $b[1]);
+
+        return array_slice(array_values(array_map(fn (array $match) => $match[0], $best)), 0, $limit);
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    private function suggestable(): array
+    {
+        if ($this->spellings !== null) {
+            return $this->spellings;
+        }
+
+        $this->spellings = [];
+
+        foreach ($this->units as $unit) {
+            foreach ([$unit->symbol(), $unit->name(), ...$unit->aliases()] as $spelling) {
+                // Single characters make for noisy suggestions.
+                if (mb_strlen($spelling) > 1) {
+                    $this->spellings[mb_strtolower($spelling)] ??= [$spelling, $unit->dimension()->value.':'.$unit->symbol()];
+                }
+            }
+        }
+
+        return $this->spellings;
+    }
+
+    /**
      * Every unit the text could refer to, most likely first. Normally only the
      * first lookup stage with matches counts; exhaustive includes every stage.
      *
      * @return list<Unit>
      */
     public function candidates(string $text, bool $compounds = true, bool $exhaustive = false): array
+    {
+        $key = $text."\0".($compounds ? '1' : '0').($exhaustive ? '1' : '0');
+
+        if (isset($this->candidateMemo[$key])) {
+            return $this->candidateMemo[$key];
+        }
+
+        if (count($this->candidateMemo) >= self::MEMO_LIMIT) {
+            $this->candidateMemo = [];
+        }
+
+        return $this->candidateMemo[$key] = $this->findCandidates($text, $compounds, $exhaustive);
+    }
+
+    /**
+     * @return list<Unit>
+     */
+    private function findCandidates(string $text, bool $compounds, bool $exhaustive): array
     {
         $text = self::normalize($text);
 
@@ -218,6 +334,10 @@ final class UnitRegistry
 
         if ($candidates === [] && $compounds && ($compound = $this->parseCompound($text)) !== null) {
             $candidates = [$this->canonical($compound)];
+        }
+
+        if ($exhaustive && isset(self::CONTEXTUAL[mb_strtolower($text)])) {
+            $candidates = [...$candidates, ...($this->exact[self::CONTEXTUAL[mb_strtolower($text)]] ?? [])];
         }
 
         return $this->unique($candidates);
@@ -323,6 +443,11 @@ final class UnitRegistry
             $sign = $index === 0 ? 1 : -1;
             $group = trim($group, " ()");
 
+            // "/week" is per week, but "m/" and "m//s" are missing a unit.
+            if ($group === '' && $index > 0) {
+                return null;
+            }
+
             if ($group === '' || ($group === '1' && $sign === 1)) {
                 continue;
             }
@@ -346,6 +471,14 @@ final class UnitRegistry
         }
 
         $isCompound = count($factors) > 1 || count($groups) > 1 || ($factors[0]['power'] ?? 1) !== 1;
+
+        // Units with an offset or a logarithm can't be multiplied: "°C °F" and "dB²" mean nothing.
+        // One temperature is fine, as in "°C/min", where it can only be a change in temperature.
+        $nonLinear = array_filter($factors, fn (array $factor) => $factor['unit'] instanceof MeasurementUnit && ! $factor['unit']->definition()->isLinear());
+
+        if ($isCompound && (count($nonLinear) > 1 || ($nonLinear !== [] && ! reset($nonLinear)['unit'] instanceof Units\Temperature))) {
+            return null;
+        }
 
         try {
             return $factors !== [] && $isCompound ? new CompoundUnit($factors) : null;

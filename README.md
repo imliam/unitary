@@ -43,7 +43,7 @@ convert('£23 in USD')->format();        // $30.56
 convert('two and a half miles in km');  // 4.02336 km
 convert('1 cup of flour in g');         // 120 g
 convert('UK 9 shoe in EU');             // EU 43
-convert('9am PST in Tokyo');            // 2026-10-02T01:00:00+09:00[Asia/Tokyo]
+convert('9am PST in Tokyo');            // 2026-10-02T02:00:00+09:00[Asia/Tokyo]
 ```
 
 Unitary stores every value as an exact fraction, so conversions never lose precision. Converting 1,000 miles to nanometres gives exactly `1609344000000000 nm`, and converting back gives exactly 1,000 miles.
@@ -117,7 +117,12 @@ Amounts may combine several units:
 convert("13' 11\" in m");   // 4.2418 m
 convert('1h 30m in min');
 convert('2 lb, 3 oz in g');
+convert('5 ft -3 in');      // 57 in
 ```
+
+A leading minus applies to every part, so `-5 ft 6 in` is -66 in. A minus or `+` before a later part applies from that part on.
+
+Exponents may go up to `e1000`. Anything larger throws a `ParseException`, since no real measurement needs it.
 
 Units may be spelled however you like. `km`, `KM`, `kilometres` and `kilometers` all work, as do `m²`, `m2` and `sq m`. Any SI unit accepts a prefix, so `Gm`, `MeV`, `TWh` and `kibibytes` are all understood.
 
@@ -153,7 +158,9 @@ Quantity::parse('五英尺', 'zh');                   // 5 ft
 
 Number words are read with ICU's spell-out rules, which cover every language CLDR does. Idioms are covered for German, French, Spanish, Italian, Portuguese and Dutch, and English ones like "a dozen" and "half a" work in any locale.
 
-Numbers may use the locale's separators and digits. A number only counts as the locale's when it fits the locale's pattern, so `1.5` still means one and a half in German, while `1.234,5` means one thousand two hundred and thirty-four and a half. Units may be named in the locale's language, in any of the plural forms and grammatical cases CLDR has, and parts may be joined with its word for "and". English input still works.
+Numbers may use the locale's separators and digits. A number only counts as the locale's when it fits the locale's pattern, so `1.5` still means one and a half in German, while `1.234,5` means one thousand two hundred and thirty-four and a half. Where the locale groups digits with `’`, as in Swiss German, a plain `'` works too, so `1'234.5 m` is 1234.5 m. Units may be named in the locale's language, in any of the plural forms and grammatical cases CLDR has, and parts may be joined with its word for "and". English input still works.
+
+A locale ICU doesn't know, like `xx`, throws an `InvalidArgumentException`.
 
 > [!NOTE]
 > Unit names and number words in other languages need the `intl` extension. Without it, numbers are still read the locale's way for common locales, but units must be written in English.
@@ -166,7 +173,9 @@ Some text could mean more than one thing. Unitary picks the most common meaning 
 convert(2, 'h')->to('m');          // 120 min, because "m" means minutes next to hours
 convert('23 pounds in kg');        // 10.43262451 kg
 convert('23 pounds in dollars');   // GBP to USD, because the target is a currency
+convert('5 oz in ml');             // 147.8676478125 mL, because "oz" means fluid ounces next to a volume
 convert('12 AWG in mm');           // a wire gauge, not 12 Aruban florins
+convert('9 am');                   // a time of day, not 9 attometres
 ```
 
 ### Validating Input
@@ -186,6 +195,17 @@ Alternatively, the `tryConvert` method returns `null` instead of throwing an exc
 ```php
 Unitary::tryConvert('5 florbs');   // null
 ```
+
+Neither method throws, whatever the input. Division by zero, numbers too large to work with and unknown units all count as not understood.
+
+When conversion fails, the exception says why. If the input starts with a number, the message explains what's wrong with it as a quantity. Unknown units suggest a close match when there is one:
+
+```php
+convert('5 kilometrs');      // Unable to parse "5 kilometrs" as a quantity: unknown unit "kilometrs" (did you mean "kilometers"?)
+convert('5 kg to florbs');   // UnknownUnitException: Unknown unit "florbs"
+```
+
+An `UnknownUnitException` also lists its close matches in its `suggestions` method.
 
 ## Working With Quantities
 
@@ -405,6 +425,14 @@ To avoid fetching rates on every request, pass a cache. `Psr16RateCache` wraps a
 new EuropeanCentralBank(cache: new Psr16RateCache($cache), ttl: 3600);
 ```
 
+Each provider also keeps its rates in memory for `ttl` seconds, so long-running processes like queue workers and Octane pick up new rates. If a fetch fails, Unitary uses the last rates it fetched for up to 30 days. Those rates keep their original date, so you can tell how old they are.
+
+Unitary waits 10 seconds for a provider to respond. You may change this by passing your own HTTP client:
+
+```php
+new EuropeanCentralBank(http: new NativeHttpClient(timeout: 5));
+```
+
 ### Historical Rates
 
 You may convert using the rate from a past date. If that date wasn't a business day, Unitary uses the business day before it:
@@ -414,6 +442,8 @@ convert('£23')->to('USD', at: new DateTimeImmutable('2020-03-01'));
 
 convert('£23 in USD on 2020-03-01');
 ```
+
+Rates for past dates are cached for 30 days. Rates for the last few days use the normal `ttl`, since the provider may not have published them yet.
 
 ### Inflation
 
@@ -425,6 +455,8 @@ convert('$100 in 1950 in 2020 dollars');
 
 Inflation::adjust(Quantity::of(100, 'GBP'), from: 1970, to: 2000);
 ```
+
+A year uses that year's average. If the year isn't over yet, Unitary averages the months published so far. A date uses that month's figure. "Today", or a recent month that hasn't been published yet, uses the latest published month.
 
 ## The Calculator
 
@@ -440,6 +472,8 @@ Unitary::evaluate('50 is what % of 200');                        // 25%
 
 The calculator supports `+ − × ÷ ^`, parentheses, and the functions `round`, `floor`, `ceil`, `abs`, `min`, `max` and `sqrt`.
 
+Maths with no answer throws an `ArithmeticException`. This includes dividing by zero, the square root of a negative number, and a power with more than 10,000 digits, like `9^9^9`. Odd roots of negative numbers work, so `(-8)^(1/3)` is -2.
+
 If you need variables, the `calculator` method returns a sheet that remembers them between lines:
 
 ```php
@@ -449,11 +483,15 @@ $sheet->evaluate('rate = $120/hr');
 $sheet->evaluate('42 hr × rate');   // 5040 USD
 ```
 
-A sheet also understands `prev` for the last result and `sum` for the total so far:
+A sheet also understands `prev` for the last result, and `sum` and `average` for the lines since the last blank line:
 
 ```php
+$sheet = Unitary::calculator();
+
 $sheet->evaluateSheet("10 m\n20 m\nsum");   // …, 30 m
 ```
+
+On a sheet that already has `rate` and `5040 USD` in it, start with a blank line, so the money isn't added to the metres: `"\n10 m\n20 m\nsum"`.
 
 ## Colors
 
@@ -470,6 +508,12 @@ $red->toHsl()->lightness;      // 50.0
 
 Unitary supports 14 color spaces, including RGB, HSL, Lab, OKLCH, Display P3 and CMYK. The maths follows CSS Color 4.
 
+Colors outside the sRGB gamut keep their values, except when you convert them to hex or call `Rgb::clamp()`. These use the CSS Color 4 gamut-mapping algorithm, which keeps the lightness and hue and reduces the chroma:
+
+```php
+Color::parse('oklch(70% 0.4 150)')->toHex();   // #00c248
+```
+
 ## Time Zones
 
 You may convert times between zones using city names, zone names or abbreviations:
@@ -479,8 +523,13 @@ convert('10am EST in Tokyo');
 convert('2026-10-01 10:00 Europe/London in America/New_York');
 
 Timezone::resolve('new york');   // America/New_York
-Timezone::resolve('BST');        // Europe/London
+Timezone::resolve('PT');         // America/Los_Angeles
+Timezone::resolve('BST');        // BST (+01:00)
 ```
+
+An abbreviation for standard or daylight time, such as `EST`, `PDT` or `BST`, always means its own offset. `EST` is -05:00 even in July, when New York is on EDT. A generic abbreviation, such as `ET` or `PT`, follows the zone's daylight saving time.
+
+When the clocks go forward, some wall-clock times never happen. Unitary throws a `ParseException` for them, e.g. `2026-03-08 2:30am New York`. When the clocks go back, some times happen twice. Unitary picks the earlier one, so `2026-11-01 1:30am New York` is 01:30 EDT (-04:00).
 
 ## Coordinates and Distances
 
@@ -488,7 +537,7 @@ You may convert coordinates between formats, or measure the distance between two
 
 ```php
 convert('51°30′26″N 0°7′39″W to decimal');                  // 51.507222, -0.1275
-convert('51.5072, -0.1276 to 48.8566, 2.3522 in miles');    // ≈ 213.69 mi
+convert('51.5072, -0.1276 to 48.8566, 2.3522 in miles');    // 213.68762133314567923 mi
 ```
 
 The `Coordinate` class converts to UTM, MGRS, geohash and plus codes:
@@ -503,6 +552,8 @@ $london->toGeohash();
 $london->distanceTo(Coordinate::parse('48.8566, 2.3522'))->to('km');
 ```
 
+Distances follow the WGS84 ellipsoid, using the same algorithm as GeographicLib, so they work for any two points, including opposite sides of the Earth. They're worked out in floating point, so Unitary keeps 15 significant figures. UTM and MGRS only cover latitudes from 80°S to 84°N, and Unitary doesn't support the polar UPS grid.
+
 ## Sizes and Scales
 
 Unitary converts between sizing systems and scales:
@@ -515,7 +566,7 @@ convert('gas mark 4 in °F');     // 350 °F
 convert('20 mph in beaufort');   // Beaufort 5 (Fresh breeze)
 ```
 
-These follow published standards, such as ISO 216 for paper, rather than any one shop's size chart.
+These follow published standards, such as ISO 216 for paper, rather than any one shop's size chart. Unitary throws an exception for sizes outside a system's range, such as `UK -5`, or when a size has no equivalent, such as US ring size 16 in UK letters.
 
 ## Ingredients and Fuels
 
@@ -524,11 +575,12 @@ You may convert between volume and mass for common ingredients, and between fuel
 ```php
 convert('1 cup of flour in g');          // 120 g
 convert('2 cups sugar to grams');        // 396 g
-convert('1 gal of petrol in kWh');       // 33.705 kWh
-convert('10 gal of diesel in lb CO2');   // 224.43… lb
+convert('1 gal of petrol in kWh');       // 36.633883771527777778 kWh
+convert('1 l of petrol in kg');          // 0.74183976261127596439 kg
+convert('10 gal of diesel in lb CO2');   // 225.09196969076000992 lb
 ```
 
-Cooking densities come from King Arthur Baking and the USGS. Fuel figures come from the EPA and the US Department of Energy.
+Cooking densities come from King Arthur Baking and the USGS. Fuel energy and CO₂ figures come from the US EPA's GHG Emission Factors Hub. Energy is the higher heating value for every fuel. Fuel densities come from the UK government's greenhouse gas conversion factors.
 
 ## PHPStan
 
@@ -551,12 +603,35 @@ includes:
     - vendor/imliam/unitary/extension.neon
 ```
 
+The extension only knows Unitary's built-in units, so it reports [custom units](#custom-units) as unknown. To fix this, register them in a bootstrap file:
+
+```php
+// phpstan-units.php
+Unitary\UnitRegistry::default()->register(...App\Units\AncientLength::cases());
+```
+
+Then add the file to `bootstrapFiles` in your `phpstan.neon` file:
+
+```neon
+parameters:
+    bootstrapFiles:
+        - phpstan-units.php
+```
+
 ## Laravel
 
 Unitary's service provider is registered automatically. To choose an exchange rate provider and cache store, publish the config file:
 
 ```bash
 php artisan vendor:publish --tag=unitary-config
+```
+
+Unitary won't make network requests until you choose a provider. Set `UNITARY_EXCHANGE_RATES` in your `.env` file to `ecb`, `frankfurter`, `exchangerate-api`, `openexchangerates`, `bigmac` or `fixed`:
+
+```ini
+UNITARY_EXCHANGE_RATES=ecb
+UNITARY_EXCHANGE_RATES_TTL=3600
+UNITARY_EXCHANGE_RATES_TIMEOUT=10
 ```
 
 ### Casts
@@ -586,19 +661,31 @@ Parcel::query()
     ->get();
 ```
 
+You can't query or sort a `withUnit` column that holds currencies, or one without a dimension. Unitary stores money in its own currency, so 100 GBP and 5,000 JPY can't be compared in SQL, and a column without a dimension may mix kilograms and meters. These query methods throw an `InvalidQuantityException` for those columns. To query money, store it in a single currency with `AsQuantity::of(Currency::USD)`.
+
+Unitary stores values with up to 20 decimal places. Most decimal columns have fewer, so the database rounds or truncates the value without warning. To store values exactly, use `decimal(38, 20)` or a string column:
+
+```php
+$table->decimal('weight', 38, 20);
+$table->decimal('height_value', 38, 20);
+$table->string('height_unit');
+```
+
 ### Validation
 
 Unitary adds validation rules for quantities, units and currencies:
 
 ```php
 $request->validate([
-    'weight' => 'quantity:mass,min:1g,max:30kg',
+    'weight' => 'quantity:mass,min:1g,max:1,000 kg',
     'unit' => 'unit:length',
     'currency' => 'currency',
 ]);
 
 $weight = $request->quantity('weight', dimension: Dimension::Mass);
 ```
+
+A rule's limits must match its dimension, so `QuantityRule::of(Dimension::Mass)->max('30 cm')` throws an `InvalidArgumentException`.
 
 ### Input Locale
 
@@ -649,20 +736,60 @@ You may check whether input is understood with the `check` command. It exits wit
 vendor/bin/unitary check "5 florbs" || echo "nope"
 ```
 
-Exchange rates are cached on disk for an hour. You may set the provider with the `UNITARY_RATES` environment variable.
+Input is read the way your locale writes it, so with `--locale=de` (or `LANG=de_DE.UTF-8`), `1,5 kg to g` is 1.500 g. Numbers that don't fit the locale's pattern are read the English way, so `1.5 kg` is still one and a half kilograms.
+
+With `--json`, a conversion that fails prints the error as JSON and exits with `1`:
+
+```json
+{"input": "5 kilometrs to mi", "error": "Unable to parse \"5 kilometrs to mi\" …", "suggestions": [{"word": "kilometrs", "options": ["kilometers", "picometers", "kilowatts"]}]}
+```
+
+You may set the exchange rate provider with the `UNITARY_EXCHANGE_RATES` environment variable, as in Laravel. Exchange rates are cached for an hour in your user's cache directory: `$XDG_CACHE_HOME/unitary` if it's set, otherwise `~/Library/Caches/unitary` on macOS, `%LOCALAPPDATA%\unitary` on Windows and `~/.cache/unitary` elsewhere.
 
 ## Custom Units
 
-You may define your own units as an enum that implements `MeasurementUnit` and uses the `IsMeasurementUnit` trait. Any enum in `src/Units` shows the pattern.
-
-To use them, register them with a `UnitRegistry` and create a `Converter`:
+You may define your own units as an enum that implements `MeasurementUnit` and uses the `IsMeasurementUnit` trait. The enum's value is the unit's symbol, and `define` gives its name and its size in the dimension's base unit:
 
 ```php
-$registry = (new UnitRegistry())->register(...MyUnits::cases());
+use Unitary\{Dimension, MeasurementUnit, UnitDefinition};
+use Unitary\Concerns\IsMeasurementUnit;
 
-$converter = new Converter($registry, new FixedExchangeRates('EUR', ['GBP' => '0.85']));
+enum AncientLength: string implements MeasurementUnit
+{
+    use IsMeasurementUnit;
 
-$converter->convert('3 smoots to m');
+    case Cubit = 'cubit';
+    case Span = 'span';
+
+    public function dimension(): Dimension
+    {
+        return Dimension::Length;
+    }
+
+    protected function define(): UnitDefinition
+    {
+        return match ($this) {
+            self::Cubit => UnitDefinition::of('cubit', '0.4572'),   // metres
+            self::Span => UnitDefinition::of('span', '0.2286'),
+        };
+    }
+}
+```
+
+To use them everywhere, register them with the default converter:
+
+```php
+Unitary::converter()->units()->register(...AncientLength::cases());
+
+convert('3 cubits to m');   // 1.3716 m
+```
+
+To keep them separate, create a `Converter` with its own registry instead. Quantities it creates remember it, so `to`, `breakdown` and `humanize` find your units too:
+
+```php
+$converter = new Converter((new UnitRegistry())->register(...AncientLength::cases()));
+
+$converter->convert('3 cubits')->breakdown('cubit', 'span');   // 3 cubit
 ```
 
 ## Errors
@@ -679,7 +806,7 @@ try {
 }
 ```
 
-The most common exceptions are `ParseException`, `UnknownUnitException` and `IncompatibleUnitsException`.
+The most common exceptions are `ParseException`, `UnknownUnitException` and `IncompatibleUnitsException`. Maths with no answer, like dividing by zero, throws an `ArithmeticException`.
 
 ## Development
 

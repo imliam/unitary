@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace Unitary\Parsing;
 
 use IntlChar;
+use IntlException;
 use NumberFormatter;
+use Unitary\Exceptions\InvalidArgumentException;
+use ValueError;
 
 /**
  * Rewrites numbers written the way a locale writes them into the form the
@@ -43,6 +46,9 @@ final class LocalizedNumbers
      */
     private const ZEROS = [0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6, 0x0D66, 0x0E50, 0x0ED0, 0x0F20, 0x1040, 0x17E0, 0x1810, 0xFF10];
 
+    /** @var array<string, array{string, string, int}> */
+    private static array $separators = [];
+
     public static function normalize(string $text, string $locale): string
     {
         $text = self::latinDigits($text);
@@ -56,7 +62,14 @@ final class LocalizedNumbers
             return $text;
         }
 
-        $g = self::isSpace($grouping) ? '['.self::SPACES.']' : preg_quote($grouping, '/');
+        // Swiss "1’234.5" is often typed with a plain apostrophe: "1'234.5".
+        $groupings = match (true) {
+            self::isSpace($grouping) => mb_str_split(self::SPACES),
+            $grouping === '’' => ['’', "'"],
+            default => [$grouping],
+        };
+
+        $g = '(?:'.implode('|', array_map(fn (string $separator) => preg_quote($separator, '/'), $groupings)).')';
         $d = preg_quote($decimal, '/');
 
         // Grouped in threes, like "1.234.567", or, in India, in twos after the first three, like "12,34,567".
@@ -64,7 +77,7 @@ final class LocalizedNumbers
 
         $replacements = [$decimal => '.'];
 
-        foreach (self::isSpace($grouping) ? mb_str_split(self::SPACES) : [$grouping] as $separator) {
+        foreach ($groupings as $separator) {
             $replacements[$separator] = '';
         }
 
@@ -83,8 +96,30 @@ final class LocalizedNumbers
      */
     public static function separators(string $locale): array
     {
+        return self::$separators[$locale] ??= self::findSeparators($locale);
+    }
+
+    /**
+     * A new ICU formatter for the locale.
+     *
+     * @throws InvalidArgumentException when ICU doesn't accept the locale, like "xx".
+     */
+    public static function formatter(string $locale, int $style): NumberFormatter
+    {
+        try {
+            return new NumberFormatter(str_replace('-', '_', $locale), $style);
+        } catch (ValueError|IntlException $e) {
+            throw new InvalidArgumentException(sprintf('Unknown locale "%s"', $locale), previous: $e);
+        }
+    }
+
+    /**
+     * @return array{string, string, int}
+     */
+    private static function findSeparators(string $locale): array
+    {
         if (class_exists(NumberFormatter::class)) {
-            $formatter = new NumberFormatter(str_replace('-', '_', $locale), NumberFormatter::DECIMAL);
+            $formatter = self::formatter($locale, NumberFormatter::DECIMAL);
             $decimal = (string) $formatter->getSymbol(NumberFormatter::DECIMAL_SEPARATOR_SYMBOL);
             $grouping = (string) $formatter->getSymbol(NumberFormatter::GROUPING_SEPARATOR_SYMBOL);
             $secondary = (int) $formatter->getAttribute(NumberFormatter::SECONDARY_GROUPING_SIZE);

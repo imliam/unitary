@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Unitary;
 
 use Brick\Math\BigRational;
-use InvalidArgumentException;
+use Unitary\Exceptions\InvalidArgumentException;
 
 /**
  * A prefix applied to a prefixable unit, e.g. gigameter or kibibyte.

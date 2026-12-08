@@ -6,7 +6,7 @@ namespace Unitary;
 
 use Brick\Math\BigRational;
 use Brick\Math\RoundingMode;
-use InvalidArgumentException;
+use Unitary\Exceptions\InvalidArgumentException;
 use JsonSerializable;
 use Stringable;
 use Unitary\Units\Angle;
@@ -42,7 +42,7 @@ final readonly class Breakdown implements JsonSerializable, Stringable
      */
     public static function of(Quantity $quantity, Unit|string ...$units): self
     {
-        $registry = UnitRegistry::default();
+        $registry = $quantity->converter()->units();
         $units = array_map(fn (Unit|string $unit) => $registry->resolve($unit, $quantity->dimension()), array_values($units));
 
         if ($units === []) {
@@ -73,7 +73,7 @@ final readonly class Breakdown implements JsonSerializable, Stringable
             }
 
             $whole = $inUnit->value()->toScale(0, RoundingMode::Down)->toBigRational();
-            $parts[] = new Quantity($whole, $unit);
+            $parts[] = new Quantity($whole, $unit, $quantity->converter());
             $remaining = $inUnit->minus($whole);
         }
 
@@ -94,7 +94,7 @@ final readonly class Breakdown implements JsonSerializable, Stringable
         }
 
         $total = $this->total->to($smallest->unit());
-        $rounded = new Quantity($total->value()->toScale($decimals, RoundingMode::HalfUp)->toBigRational(), $smallest->unit());
+        $rounded = new Quantity($total->value()->toScale($decimals, RoundingMode::HalfUp)->toBigRational(), $smallest->unit(), $this->total->converter());
 
         return self::of($rounded, ...array_map(fn (Quantity $part) => $part->unit(), $this->parts));
     }

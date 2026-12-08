@@ -22,7 +22,8 @@ use Unitary\Unitary;
 
 /**
  * Reports literal conversions that would fail at runtime:
- * convert('5 florbs'), Quantity::of(5, 'blorps'), convert('5 kg to m').
+ * convert('5 florbs'), Quantity::of(5, 'blorps'), convert('5 kg to m'),
+ * Unitary::unit('florbs'), convert(1e400, 'kg').
  *
  * @implements Rule<CallLike>
  */
@@ -70,7 +71,7 @@ final class LiteralConversionRule implements Rule
             $method = $node->name->toString();
 
             return match (true) {
-                $class === Unitary::class && in_array($method, ['convert', 'quantity'], true),
+                $class === Unitary::class && in_array($method, ['convert', 'quantity', 'unit'], true),
                 $class === Quantity::class && in_array($method, ['of', 'parse'], true) => StaticMethodReturnTypeExtension::operation($class, $method),
                 default => null,
             };

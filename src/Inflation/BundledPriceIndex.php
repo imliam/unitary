@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Unitary\Inflation;
 
 use Brick\Math\BigRational;
-use RuntimeException;
 use Unitary\Currency\Currency;
 
 /**
@@ -44,7 +43,7 @@ abstract class BundledPriceIndex implements PriceIndex
             $years[] = (int) substr((string) array_key_first($data['monthly']), 0, 4);
         }
 
-        return $years === [] ? throw new RuntimeException('Empty price index') : min($years);
+        return $years === [] ? throw new InflationDataUnavailableException(sprintf('The %s price index has no figures', $this->file())) : min($years);
     }
 
     public function latestYear(): int
@@ -62,7 +61,7 @@ abstract class BundledPriceIndex implements PriceIndex
 
         $annual = $this->data()['annual'];
 
-        return BigRational::of($annual[array_key_last($annual) ?? throw new RuntimeException('Empty price index')]);
+        return BigRational::of($annual[array_key_last($annual) ?? throw new InflationDataUnavailableException(sprintf('The %s price index has no figures', $this->file()))]);
     }
 
     public function latestPeriod(): string

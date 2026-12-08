@@ -100,7 +100,7 @@ it('suggests units for typos', function () {
 
     expect($result['code'])->toBe(1)
         ->and($result['out'])->toBe('')
-        ->and($result['err'])->toContain('error: Unable to parse "5 kilometrs to mi"')
+        ->and($result['err'])->toContain('error: Unable to parse "5 kilometrs" as a quantity: unknown unit "kilometrs"')
         ->and($result['err'])->toContain('did you mean "kilometers"');
 });
 
@@ -249,3 +249,63 @@ it('writes units narrow, short or long with --display', function () {
         ->and(cli(['2 in', '--display=wide'])['err'])->toContain('--display must be narrow, short or long');
 });
 
+
+it('reads input the way --locale writes it', function () {
+    expect(cli(['--locale=de', '1,5 kg to g']))->toMatchArray(['code' => 0, 'out' => "1.500 g\n"])
+        ->and(cli(['--locale=de', '1,5 kg'])['out'])->toBe("1,5 kg\n")
+        ->and(cli(['--locale=de', '1.5 kg'])['out'])->toBe("1,5 kg\n")
+        ->and(cli(['--locale=de', '5 Fuß 10 Zoll in cm'])['out'])->toBe("177,8 cm\n")
+        ->and(cli(['1,5 kg to g'], env: ['LANG' => 'de_DE.UTF-8'])['out'])->toBe("1.500 g\n")
+        ->and(cli(['--locale=de', '£23 in USD'])['out'])->toContain('28,75')
+        ->and(cli(['--locale=de', '1,5 kg to m'])['err'])->toBe("error: Cannot convert kg (mass) to m (length)\n")
+        ->and(cli(['--locale=de', '1,5 florbs'])['err'])->toContain('Unable to parse "1,5 florbs"');
+});
+
+it('prints failures as JSON on stdout with --json', function () {
+    $result = cli(['5 kilometrs to mi', '--json']);
+
+    expect($result['code'])->toBe(1)
+        ->and(json_decode($result['out'], true))->toMatchArray([
+            'input' => '5 kilometrs to mi',
+            'error' => 'Unable to parse "5 kilometrs" as a quantity: unknown unit "kilometrs" (did you mean "kilometers"?)',
+        ])
+        ->and(json_decode($result['out'], true)['suggestions'][0])->toMatchArray(['word' => 'kilometrs'])
+        ->and(json_decode($result['out'], true)['suggestions'][0]['options'])->toContain('kilometers')
+        ->and(json_decode(cli(['5 kg to m', '--json'])['out'], true))->toBe(['input' => '5 kg to m', 'error' => 'Cannot convert kg (mass) to m (length)', 'suggestions' => []]);
+
+    $lines = explode("\n", trim(cli(['--json'], "1 km to m\nnonsense\n")['out']));
+
+    expect($lines)->toHaveCount(2)
+        ->and(json_decode($lines[1], true))->toMatchArray(['line' => 2, 'input' => 'nonsense']);
+});
+
+it('prints usage and fails when there is no expression and stdin is empty', function () {
+    foreach (['', "\n  \n"] as $stdin) {
+        $result = cli([], $stdin);
+
+        expect($result['code'])->toBe(1)
+            ->and($result['out'])->toBe('')
+            ->and($result['err'])->toContain('Usage:');
+    }
+});
+
+it('only needs a valid rates provider when converting currencies', function () {
+    $run = function (array $arguments, array $env): array {
+        $out = fopen('php://memory', 'w+');
+        $err = fopen('php://memory', 'w+');
+        $in = fopen('php://memory', 'r');
+        assert($out !== false && $err !== false && $in !== false);
+        $code = (new Application(null, $env, $in))->run(['unitary', ...$arguments], $out, $err);
+        rewind($out);
+        rewind($err);
+
+        return ['code' => $code, 'out' => (string) stream_get_contents($out), 'err' => (string) stream_get_contents($err)];
+    };
+    $env = ['UNITARY_EXCHANGE_RATES' => 'nope', 'XDG_CACHE_HOME' => sys_get_temp_dir().'/unitary-test-'.uniqid()];
+
+    expect($run(['5 kg to lb', '--precision=2'], $env))->toMatchArray(['code' => 0, 'out' => "11.02 lb\n"])
+        ->and($run(['units', 'mass'], $env)['code'])->toBe(0)
+        ->and($run(['check', '£5 in USD'], $env))->toMatchArray(['code' => 0, 'out' => "yes\n"])
+        ->and($run(['£5 in USD'], $env)['err'])->toContain('Unknown rates provider "nope" in UNITARY_EXCHANGE_RATES')
+        ->and($run(['--help'], [])['out'])->toContain('UNITARY_EXCHANGE_RATES')->not->toContain('UNITARY_RATES ');
+});

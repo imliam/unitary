@@ -97,8 +97,50 @@ it('preserves out of gamut values except in hex', function () {
         ->and($rgb->red)->toBeGreaterThan(255)
         ->and($rgb->green)->toBeLessThan(0)
         ->and($rgb->clamp()->isInGamut())->toBeTrue()
-        ->and($rgb->toHex()->toString())->toBe('#ff0000')
+        // CSS Color 4 gamut mapping (colorjs.io toGamut method "css" gives #ff0b0c), not a clip to #ff0000.
+        ->and($rgb->toHex()->toString())->toBe('#ff0b0c')
         ->and(Color::parse('red')->toDisplayP3()->isInGamut())->toBeTrue();
+});
+
+it('gamut maps into sRGB with the CSS Color 4 algorithm', function (string $input, string $hex, string $rgb) {
+    $color = Color::parse($input);
+
+    expect($color->toHex()->toString())->toBe($hex)
+        ->and($color->toRgb()->clamp()->toString())->toBe($rgb);
+})->with([
+    // Expected values from colorjs.io 0.5 (by the CSS Color 4 editors), toGamut({space: 'srgb', method: 'css'}).
+    ['oklch(70% 0.4 150)', '#00c248', 'rgb(0 193.97 71.61)'],
+    ['oklch(100% 0.4 150)', '#ffffff', 'rgb(255 255 255)'],
+    ['oklch(0% 0.4 150)', '#000000', 'rgb(0 0 0)'],
+    ['oklch(50% 0.3 30)', '#c30000', 'rgb(195.32 0 0)'],
+    ['lab(50% 100 -100)', '#bd2dff', 'rgb(189.39 44.76 255)'],
+    ['oklch(90% 0.3 100)', '#ffdf00', 'rgb(254.74 222.73 0)'],
+    ['rgb(300 -20 40)', '#ff5e57', 'rgb(255 93.85 87.02)'],
+]);
+
+it('keeps lightness and hue when gamut mapping, unlike clipping', function () {
+    $mapped = Color::parse('oklch(70% 0.4 150)')->toHex()->toOklch();
+    $clipped = Color::parse('#00d600')->toOklch(); // what per-channel clipping gave
+
+    expect(abs($mapped->lightness - 0.7))->toBeLessThan(0.01)
+        ->and(abs($mapped->hue - 150))->toBeLessThan(3.0)
+        ->and(abs($clipped->lightness - 0.7))->toBeGreaterThan(0.05)
+        ->and(abs($clipped->hue - 150))->toBeGreaterThan(7.0);
+});
+
+it('converts out-of-gamut colors to HSL like the CSS Color 4 sample code', function (string $input, string $expected) {
+    expect(Color::parse($input)->toHsl()->toString())->toBe($expected);
+})->with([
+    // Expected values from the CSS Color 4 rgbToHsl() sample code run on colorjs.io's unclamped sRGB.
+    // Lightness below 0% gives a negative saturation, which becomes positive on the opposite hue.
+    ['oklch(0% 0.4 150)', 'hsl(277.44 237.78% -4.5%)'],
+    ['oklch(70% 0.4 150)', 'hsl(131.52 614.66% 11.74%)'],
+]);
+
+it('round-trips out-of-gamut colors through HSL', function () {
+    $color = Color::parse('oklch(0% 0.4 150)');
+
+    expect($color->toHsl()->toRgb()->equals($color->toRgb(), 0.01))->toBeTrue();
 });
 
 it('carries alpha through conversions', function () {

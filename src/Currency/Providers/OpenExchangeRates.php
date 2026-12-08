@@ -35,6 +35,12 @@ final class OpenExchangeRates extends RateTableProvider implements HistoricalExc
         return 'Open Exchange Rates';
     }
 
+    /** The App ID decides the plan, and so the base currency and coverage. */
+    protected function cacheIdentity(): array
+    {
+        return ['app_id' => $this->appId];
+    }
+
     public function rateAt(Currency $from, Currency $to, DateTimeInterface $date): ExchangeRate
     {
         return $this->tableAt($date)->rate($from, $to);
@@ -53,7 +59,7 @@ final class OpenExchangeRates extends RateTableProvider implements HistoricalExc
 
     private function tableFrom(string $path): RateTable
     {
-        $data = $this->getJson('https://openexchangerates.org/api/'.$path.'?show_alternative=0&app_id='.rawurlencode($this->appId));
+        $data = $this->getJson('https://openexchangerates.org/api/'.$path.'?show_alternative=0&app_id='.rawurlencode($this->appId), secrets: [$this->appId]);
 
         return RateTable::fromRaw(
             Currency::tryFrom(is_string($data['base'] ?? null) ? $data['base'] : '') ?? Currency::USD,

@@ -69,6 +69,10 @@ final class Humanizer
      */
     private static function pick(Quantity $quantity, array $ladder): Quantity
     {
+        if ($quantity->isZero()) {
+            return $quantity;
+        }
+
         $best = null;
 
         foreach ($ladder as $symbol) {
@@ -90,8 +94,8 @@ final class Humanizer
      */
     private static function withSiPrefix(Quantity $quantity): Quantity
     {
-        $registry = UnitRegistry::default();
-        $base = $registry->coherent($quantity->unit());
+        $registry = $quantity->converter()->units();
+        $base = self::prefixFamily($quantity->unit(), $registry) ?? $registry->coherent($quantity->unit());
 
         if (! $base instanceof MeasurementUnit || ! $base->definition()->siPrefixes || $quantity->isZero()) {
             return $quantity;
@@ -113,5 +117,37 @@ final class Humanizer
         }
 
         return $best;
+    }
+
+    /**
+     * The unprefixed unit a prefixed one belongs to, so kWh humanizes to MWh
+     * rather than MJ, and kW to W or MW.
+     */
+    private static function prefixFamily(Unit $unit, UnitRegistry $registry): ?MeasurementUnit
+    {
+        if ($unit instanceof PrefixedUnit) {
+            return $unit->unit;
+        }
+
+        if (! $unit instanceof MeasurementUnit || ! $unit->definition()->isLinear()) {
+            return null;
+        }
+
+        foreach (Prefix::cases() as $prefix) {
+            $symbol = $prefix->symbol();
+
+            if ($prefix->isBinary() || ! str_starts_with($unit->symbol(), $symbol) || $unit->symbol() === $symbol) {
+                continue;
+            }
+
+            $base = $registry->tryResolve(substr($unit->symbol(), strlen($symbol)), $unit->dimension());
+
+            if ($base instanceof MeasurementUnit && $base->definition()->siPrefixes && $base->definition()->isLinear()
+                && $base->definition()->factor->multipliedBy($prefix->factor())->isEqualTo($unit->definition()->factor)) {
+                return $base;
+            }
+        }
+
+        return $unit->definition()->siPrefixes ? $unit : null;
     }
 }

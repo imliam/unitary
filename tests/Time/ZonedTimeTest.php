@@ -44,17 +44,59 @@ it('handles the London DST switch on 2026-03-29', function () {
 });
 
 it('handles the US DST switch on 2026-03-08', function () {
-    $before = ZonedTime::of('2026-03-08 01:30', 'EST')->to('UTC');
-    $after = ZonedTime::of('2026-03-08 03:30', 'EST')->to('UTC');
+    $before = ZonedTime::of('2026-03-08 01:30', 'America/New_York')->to('UTC');
+    $after = ZonedTime::of('2026-03-08 03:30', 'America/New_York')->to('UTC');
 
     expect($before->format('H:i'))->toBe('06:30')
         ->and($after->format('H:i'))->toBe('07:30');
 });
 
-it('applies DST to abbreviation-based zones', function () {
-    // "EST" in summer still means New York time, i.e. EDT (-04:00).
-    expect(ZonedTime::of('2026-07-01 10:00', 'EST')->offset())->toBe('-04:00')
-        ->and(ZonedTime::of('2026-01-01 10:00', 'EST')->offset())->toBe('-05:00');
+it('reads standard and daylight abbreviations as fixed offsets', function (string $input, string $offset) {
+    expect(ZonedTime::parse($input)->offset())->toBe($offset)
+        ->and(ZonedTime::parse($input)->format('H:i'))->toBe('10:00');
+})->with([
+    // Each abbreviation names one offset, whatever DST is doing on that date.
+    ['2026-07-01 10:00 EST', '-05:00'],
+    ['2026-01-15 10:00 EDT', '-04:00'],
+    ['2026-01-15 10:00 BST', '+01:00'],
+    ['2026-07-01 10:00 MST', '-07:00'],
+    ['2026-07-01 10:00 PST', '-08:00'],
+    ['2026-01-15 10:00 CEST', '+02:00'],
+]);
+
+it('follows DST for generic abbreviations', function () {
+    expect(ZonedTime::parse('2026-07-01 10:00 ET')->offset())->toBe('-04:00')
+        ->and(ZonedTime::parse('2026-01-15 10:00 ET')->offset())->toBe('-05:00')
+        ->and(ZonedTime::of('2026-07-01 10:00', 'EST')->offset())->toBe('-05:00');
+});
+
+it('rejects wall-clock times skipped when the clocks go forward', function (string $input) {
+    expect(ZonedTime::tryParse($input))->toBeNull()
+        ->and(fn () => ZonedTime::parse($input))->toThrow(ParseException::class, "doesn't exist");
+})->with([
+    // America/New_York: 02:00 EST jumps to 03:00 EDT on 2026-03-08.
+    '2026-03-08 2:30am New York',
+    // Europe/London: 01:00 GMT jumps to 02:00 BST on 2026-03-29.
+    '2026-03-29 1:30am London',
+]);
+
+it('rejects skipped times given with a zone argument too', function () {
+    ZonedTime::of('2026-03-08 02:30', 'America/New_York');
+})->throws(ParseException::class, "02:30 doesn't exist in America/New_York on 2026-03-08");
+
+it('picks the earlier of two repeated wall-clock times', function (string $input, string $expected) {
+    expect(ZonedTime::parse($input)->toString())->toBe($expected);
+})->with([
+    // When the clocks go back, 01:30 (or 02:30 in Sydney) happens twice; the first is still on summer time.
+    ['2026-11-01 1:30am New York', '2026-11-01T01:30:00-04:00[America/New_York]'],
+    ['2026-10-25 1:30am London', '2026-10-25T01:30:00+01:00[Europe/London]'],
+    ['2026-04-05 2:30am Sydney', '2026-04-05T02:30:00+11:00[Australia/Sydney]'],
+]);
+
+it('does not let PHP read word-like abbreviations in lower case', function () {
+    expect(ZonedTime::tryParse('2026-10-01 10:00 cat'))->toBeNull()
+        ->and(ZonedTime::tryParse('2026-10-01 10:00 eat'))->toBeNull()
+        ->and(ZonedTime::parse('2026-10-01 10:00 CAT')->zone()->getName())->toBe('Africa/Maputo');
 });
 
 it('parses freeform input', function (string $input, string $expected) {
@@ -63,8 +105,10 @@ it('parses freeform input', function (string $input, string $expected) {
     ['2026-10-01 10:00 Europe/London', '2026-10-01 10:00 Europe/London'],
     ['Europe/London 2026-10-01 10:00', '2026-10-01 10:00 Europe/London'],
     ['2026-10-01 14:00 UTC+2', '2026-10-01 14:00 +02:00'],
-    ['2026-10-01 9:30 pm BST', '2026-10-01 21:30 Europe/London'],
-    ['2026-10-01 10am PST', '2026-10-01 10:00 America/Los_Angeles'],
+    ['2026-10-01 9:30 pm BST', '2026-10-01 21:30 BST'],
+    ['2026-10-01 10am PST', '2026-10-01 10:00 PST'],
+    ['2026-10-01 10am PT', '2026-10-01 10:00 America/Los_Angeles'],
+    ['2026-10-01 10:00 Calcutta', '2026-10-01 10:00 Asia/Calcutta'],
     ['2026-10-01 10:00 New York', '2026-10-01 10:00 America/New_York'],
     ['2026-10-01 10:00 in Tokyo', '2026-10-01 10:00 Asia/Tokyo'],
     ['1 Oct 2026 10:00 Sao Paulo', '2026-10-01 10:00 America/Sao_Paulo'],
@@ -78,7 +122,7 @@ it('parses relative times in a zone', function () {
 
     expect(ZonedTime::parse('tomorrow 9am Tokyo')->format('Y-m-d H:i'))->toBe($tomorrow)
         ->and(ZonedTime::parse('tomorrow 9am New York')->zone()->getName())->toBe('America/New_York')
-        ->and(ZonedTime::parse('10am EST')->format('H:i e'))->toBe('10:00 America/New_York');
+        ->and(ZonedTime::parse('10am EST')->format('H:i P'))->toBe('10:00 -05:00');
 });
 
 it('treats a bare zone as now in that zone', function () {

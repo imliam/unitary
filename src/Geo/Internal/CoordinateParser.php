@@ -219,7 +219,9 @@ final class CoordinateParser
             ."(?:\\s*(?<ds{$i}>".self::DEGREE.'))?'
             ."(?:(?(<ds{$i}>)\\s*|\\s+)(?<min{$i}>\\d{1,2}(?:\\.\\d+)?)\\s*(?<ms{$i}>".self::MINUTE.')'
             ."(?:\\s*(?<sec{$i}>\\d{1,2}(?:\\.\\d+)?)\\s*(?<ss{$i}>".self::SECOND.'))?)?'
-            ."(?:\\s*(?<hs{$i}>(?-i:[NSEW]))(?![a-z]))?";
+            // A trailing hemisphere only when there's no leading one, so "N 51° 30′ W 0° 7′"
+            // doesn't let the latitude swallow the longitude's "W".
+            ."(?(<hp{$i}>)|(?:\\s*(?<hs{$i}>(?-i:[NSEW]))(?![a-z]))?)";
 
         return '/^'.$component('1').'\s*(?:[,;\/]\s*)?'.$component('2').'$/iu';
     }

@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
+use Unitary\Exceptions\InvalidArgumentException;
 use Unitary\Exceptions\ParseException;
+use Unitary\Exceptions\UnitaryException;
 use Unitary\Geo\Coordinate;
 use Unitary\Geo\CoordinateFormat;
 use Unitary\Geo\Distance;
@@ -140,7 +142,7 @@ it('rejects invalid plus codes and geohashes', function (Closure $parse) {
     fn () => Coordinate::of(91, 0),
 ]);
 
-it('measures geodesic distance with Vincenty', function () {
+it('measures geodesic distance on the WGS84 ellipsoid', function () {
     // Vincenty (1975) / Geoscience Australia: Flinders Peak to Buninyong.
     $flindersPeak = Coordinate::parse('37°57′03.72030″S 144°25′29.52440″E');
     $buninyong = Coordinate::parse('37°39′10.15610″S 143°55′35.38390″E');
@@ -154,14 +156,48 @@ it('measures geodesic distance with Vincenty', function () {
         ->and($bearing->toFloat())->toEqualWithDelta(306 + 52 / 60 + 5.37 / 3600, 0.00001);
 });
 
-it('falls back to haversine for nearly antipodal points', function () {
-    $distance = Coordinate::of(0, 0)->distanceTo(Coordinate::of(0.5, 179.7));
+it('matches GeographicLib for antipodal, nearly antipodal and ordinary points', function (array $from, array $to, float $meters, float $bearing) {
+    $start = Coordinate::of(...$from);
+    $end = Coordinate::of(...$to);
 
-    expect($distance->toFloat())->toBeGreaterThan(19900000)->toBeLessThan(20100000);
+    // Expected values: GeographicLib 2.1, Geodesic.WGS84.Inverse (s12 and azi1).
+    expect($start->distanceTo($end)->toFloat())->toEqualWithDelta($meters, 0.001)
+        ->and($start->bearingTo($end)->toFloat())->toEqualWithDelta($bearing, 1e-9);
+})->with([
+    'antipodal on the equator' => [[0, 0], [0, 180], 20003931.458625447, 0.0],
+    'pole to pole' => [[90, 0], [-90, 0], 20003931.458625447, 180.0],
+    'nearly antipodal' => [[0, 0], [0.5, 179.7], 19944127.420750458, 15.55688279349054],
+    'nearly antipodal on the equator' => [[0, 0], [0, 179.9], 20003008.42150941, 9.545672694738908],
+    'nearly antipodal across the equator' => [[1, 0], [-1, 179.9], 20003008.42150941, 9.547130551549827],
+    'nearly antipodal mid-latitude' => [[30, 0], [-30, 179.5], 19980861.908890963, 72.96213039947207],
+    'quarter of the equator' => [[0, 0], [0, 90], 10018754.171394622, 90.0],
+    'London to Paris' => [[51.5072, -0.1276], [48.8566, 2.3522], 343896.8912667699, 148.0460854772808],
+    'JFK to Heathrow' => [[40.6413, -73.7781], [51.47, -0.4543], 5554908.7905475, 51.38164785836946],
+    'Sydney to Los Angeles' => [[-33.9399, 151.1753], [33.9416, -118.4085], 12050430.196368793, 61.16780264706213],
+    'Tokyo to São Paulo' => [[35.5494, 139.7798], [-23.4356, -46.4731], 18535678.333134774, 25.136974990436592],
+]);
+
+it('never falls back to haversine for the ellipsoidal method', function () {
+    $from = Coordinate::of(0, 0);
+    $to = Coordinate::of(0.5, 179.7);
+
+    // The old fallback gave the haversine 19,950,277.34 m here; GeographicLib gives 19,944,127.42 m.
+    expect($from->distanceTo($to)->toFloat())->toEqualWithDelta(19944127.420750458, 0.001)
+        ->and($from->distanceTo($to, DistanceMethod::Haversine)->toFloat())->toEqualWithDelta(19950277.34, 0.01);
+});
+
+it('keeps only the significant figures a float carries', function () {
+    $distance = Coordinate::of(51.5072, -0.1276)->distanceTo(Coordinate::of(48.8566, 2.3522));
+
+    // 343896.8912667699 m from the geodesic, rounded to 15 significant figures.
+    expect($distance->toString())->toBe('343896.89126677 m')
+        ->and($distance->significantFigures())->toBe(15)
+        ->and($distance->to(Length::Mile)->toPrecision())->toBe('213.687621333146 mi');
 });
 
 it('measures zero distance between identical points', function () {
-    expect(Coordinate::of(10, 10)->distanceTo(Coordinate::of(10, 10))->isZero())->toBeTrue();
+    expect(Coordinate::of(10, 10)->distanceTo(Coordinate::of(10, 10))->isZero())->toBeTrue()
+        ->and(Coordinate::of(10, 10)->bearingTo(Coordinate::of(10, 10))->isZero())->toBeTrue();
 });
 
 it('offers a spherical approximation', function () {
@@ -203,3 +239,48 @@ it('switches display format and resolves format names', function () {
         ->and(CoordinateFormat::tryFromName('nonsense'))->toBeNull()
         ->and(json_encode($london))->toBe('{"latitude":51.5072,"longitude":-0.1276}');
 });
+
+it('parses hemisphere-first DMS and DDM', function (string $input, float $latitude, float $longitude) {
+    $coordinate = Coordinate::parse($input);
+
+    expect($coordinate->latitude)->toEqualWithDelta($latitude, 0.000001)
+        ->and($coordinate->longitude)->toEqualWithDelta($longitude, 0.000001);
+})->with([
+    ['N 51° 30′ W 0° 7′', 51.5, -7 / 60],
+    ['N51°30′ W0°7′', 51.5, -7 / 60],
+    ['N 51.5° E 0.12°', 51.5, 0.12],
+    ['S 33° 52′ E 151° 12′', -33 - 52 / 60, 151.2],
+    ['N 51° 30′ 26″ W 0° 7′ 39″', 51 + 30 / 60 + 26 / 3600, -(7 / 60 + 39 / 3600)],
+    ['51° 30′ N 0° 7′ W', 51.5, -7 / 60],
+]);
+
+it('refuses a hemisphere on both sides of the same angle', function () {
+    expect(Coordinate::tryParse('N 51° 30′ N W 0° 7′'))->toBeNull();
+});
+
+it('explains that UTM and MGRS stop short of the poles', function (float $latitude, Closure $format) {
+    expect(fn () => $format(Coordinate::of($latitude, 0)))
+        ->toThrow(InvalidArgumentException::class, 'only cover latitudes from 80°S to 84°N');
+})->with([
+    'MGRS at the north pole' => [90, fn (Coordinate $c) => $c->toMgrs()],
+    'UTM at the north pole' => [90, fn (Coordinate $c) => $c->toUtm()],
+    'MGRS beyond 84°N' => [84.5, fn (Coordinate $c) => $c->to('mgrs')],
+    'UTM beyond 80°S' => [-85, fn (Coordinate $c) => $c->toUtm()],
+]);
+
+it('throws Unitary exceptions from every format', function (Closure $call) {
+    try {
+        $call();
+        $thrown = null;
+    } catch (Throwable $e) {
+        $thrown = $e;
+    }
+
+    expect($thrown)->toBeInstanceOf(UnitaryException::class);
+})->with([
+    'polar MGRS' => [fn () => Coordinate::of(90, 0)->toMgrs()],
+    'bad plus code length' => [fn () => Coordinate::of(0, 0)->toPlusCode(3)],
+    'bad UTM zone' => [fn () => Coordinate::fromUtm(61, 'U', 500000, 5000000)],
+    'bad geohash' => [fn () => Unitary\Geo\Internal\Geohash::decode('abc!')],
+    'bad MGRS square' => [fn () => Unitary\Geo\Internal\Mgrs::toLatLng(30, 'U', 'I', 'C', '1', '1')],
+]);

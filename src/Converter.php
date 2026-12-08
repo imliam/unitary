@@ -18,6 +18,7 @@ use Unitary\Currency\Currency;
 use Unitary\Currency\ExchangeRateLookup;
 use Unitary\Currency\ExchangeRateProvider;
 use Unitary\Currency\Providers\FixedExchangeRates;
+use Unitary\Exceptions\ArithmeticException;
 use Unitary\Exceptions\ExchangeRateUnavailableException;
 use Unitary\Exceptions\IncompatibleUnitsException;
 use Unitary\Exceptions\ParseException;
@@ -53,8 +54,14 @@ final class Converter
 
     private readonly QuantityParser $parser;
 
-    /** Set while the calculator fallback runs, since the calculator calls parse() itself. */
-    private bool $calculating = false;
+    /**
+     * Set while the calculator fallback runs, since the calculator calls parse() itself: the
+     * text being calculated, or true while the calculator reads a line itself.
+     */
+    private string|bool $calculating = false;
+
+    /** The copy used by understands(), made once. */
+    private ?self $offline = null;
 
     public function __construct(
         private readonly UnitRegistry $units = new UnitRegistry(),
@@ -222,14 +229,26 @@ final class Converter
      */
     public function parse(string $input): Quantity|Color|ZonedTime|Coordinate|Scale
     {
-        $input = trim($input);
+        try {
+            return $this->parseInput(trim($input));
+        } catch (MathException $e) {
+            throw ArithmeticException::from($e);
+        }
+    }
 
+    /**
+     * @return \Unitary\Quantity<\Unitary\Unit>|Color|ZonedTime|Coordinate|Scale
+     */
+    private function parseInput(string $input): Quantity|Color|ZonedTime|Coordinate|Scale
+    {
         if (($adjusted = Inflation::tryParse($input, fn (string $amount) => $this->parser->tryParse($amount))) !== null) {
             return $adjusted;
         }
 
         [$input, $at] = $this->extractDate($input);
         $incompatible = null;
+        $unknown = null;
+        $sources = [];
 
         // Try each separator from the right, so "5 in in cm" splits at the last "in".
         if (preg_match_all(self::TARGET_SEPARATOR, $input, $separators, PREG_OFFSET_CAPTURE | PREG_SET_ORDER) > 0) {
@@ -241,10 +260,16 @@ final class Converter
                     continue;
                 }
 
+                $sources[] = $source;
+
                 try {
                     $converted = $this->tryParseWithTarget($source, $target, $at);
                 } catch (IncompatibleUnitsException $e) {
                     $incompatible ??= $e;
+
+                    continue;
+                } catch (UnknownUnitException $e) {
+                    $unknown ??= $e;
 
                     continue;
                 }
@@ -262,7 +287,58 @@ final class Converter
             ?? ZonedTime::tryParse($input)
             ?? Scales::tryParse($input)
             ?? $this->tryCalculate($input)
-            ?? throw $incompatible ?? ParseException::cannotParse($input, 'quantity, color, time, coordinate or scale');
+            ?? throw $incompatible ?? $unknown ?? $this->quantityError([...$sources, $input])
+                ?? ParseException::cannotParse($input, 'quantity, color, time, coordinate or scale');
+    }
+
+    /**
+     * Why the first of these that starts with a number isn't a quantity: input like "5 kilometrs
+     * to mi" was most likely meant as one, so "unknown unit" says more than a general message.
+     *
+     * @param  list<string>  $sources
+     */
+    private function quantityError(array $sources): ?UnitaryException
+    {
+        foreach ($sources as $source) {
+            if (! preg_match('/^[-+−]?\s*[\d½⅓⅔¼¾]/u', $source)) {
+                continue;
+            }
+
+            try {
+                $this->parser->parse($source);
+            } catch (ParseException|IncompatibleUnitsException|UnknownUnitException|ArithmeticException $e) {
+                return $e;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Like parse(), but without falling back to the calculator. The calculator uses this for
+     * conversions, so it doesn't end up evaluating every line twice.
+     *
+     * @internal
+     *
+     * @throws ParseException
+     *
+     * @return \Unitary\Quantity<\Unitary\Unit>|Color|ZonedTime|Coordinate|Scale
+     */
+    public function parseLiteral(string $input): Quantity|Color|ZonedTime|Coordinate|Scale
+    {
+        // The calculator fallback is evaluating text that parse() has just failed to read.
+        if ($this->calculating !== false && $this->calculating === trim($input)) {
+            throw ParseException::cannotParse($input, 'quantity, color, time, coordinate or scale');
+        }
+
+        $calculating = $this->calculating;
+        $this->calculating = $calculating === false ? true : $calculating;
+
+        try {
+            return $this->parse($input);
+        } finally {
+            $this->calculating = $calculating;
+        }
     }
 
     /**
@@ -273,11 +349,11 @@ final class Converter
      */
     private function tryCalculate(string $input): Quantity|Color|ZonedTime|Coordinate|Scale|null
     {
-        if ($this->calculating) {
+        if ($this->calculating !== false) {
             return null;
         }
 
-        $this->calculating = true;
+        $this->calculating = $input;
 
         try {
             $result = (new Calculator($this, strict: true))->evaluate($input);
@@ -348,13 +424,21 @@ final class Converter
      */
     public function offline(): self
     {
-        $rates = [];
+        /** @var FixedExchangeRates|null $placeholders */
+        static $placeholders = null;
 
-        foreach (Currency::cases() as $currency) {
-            $rates[$currency->value] = 1;
+        if ($placeholders === null) {
+            $rates = [];
+
+            foreach (Currency::cases() as $currency) {
+                $rates[$currency->value] = 1;
+            }
+
+            $placeholders = new FixedExchangeRates(Currency::USD, $rates);
         }
 
-        return new self($this->units, new FixedExchangeRates(Currency::USD, $rates));
+        // The copy shares this converter's registry, so units registered later are seen by it too.
+        return $this->offline ??= $this->exchangeRates === $placeholders ? $this : new self($this->units, $placeholders);
     }
 
     /**
@@ -413,9 +497,15 @@ final class Converter
             $unit = $this->units->tryResolve($target, $quantity->dimension());
 
             if ($unit === null) {
-                $scaled = Scales::tryConvert($source, $target);
+                $format = CoordinateFormat::tryFromName($target);
+                $scaled = Scales::tryConvert($source, $target) ?? ($format !== null ? Coordinate::tryParse($source)?->in($format) : null);
 
-                return $scaled ?? (($format = CoordinateFormat::tryFromName($target)) !== null ? Coordinate::tryParse($source)?->in($format) : null);
+                // "5 kg to florbs": a quantity converted to a word that names nothing.
+                if ($scaled === null && $format === null && preg_match('/^\p{L}[\p{L}\s]*$/u', $target) && Timezone::tryResolve($target) === null) {
+                    throw UnknownUnitException::for($target, $this->units->suggestions($target));
+                }
+
+                return $scaled;
             }
 
             if (! self::compatible($quantity->unit(), $unit)) {

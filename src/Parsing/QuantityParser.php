@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace Unitary\Parsing;
 
 use Brick\Math\BigRational;
+use Brick\Math\Exception\MathException;
 use Unitary\Converter;
 use Unitary\Currency\Currency;
 use Unitary\Dimension;
+use Unitary\Exceptions\ArithmeticException;
 use Unitary\Exceptions\IncompatibleUnitsException;
 use Unitary\Exceptions\ParseException;
+use Unitary\Exceptions\UnknownUnitException;
 use Unitary\MeasurementUnit;
 use Unitary\Quantity;
 use Unitary\Unit;
@@ -43,7 +46,11 @@ final readonly class QuantityParser
      */
     public function parse(string $input, ?Dimension $prefer = null, ?string $locale = null): Quantity
     {
-        return $this->parseText(self::normalize(NumberWords::normalize($locale === null ? $input : self::localize($input, $locale))), $input, $prefer, $locale);
+        try {
+            return $this->parseText(self::normalize(NumberWords::normalize($locale === null ? $input : self::localize($input, $locale))), $input, $prefer, $locale);
+        } catch (MathException $e) {
+            throw ArithmeticException::from($e);
+        }
     }
 
     /**
@@ -63,7 +70,7 @@ final readonly class QuantityParser
         $dimension = $this->commonDimension($terms, $prefer)
             ?? throw ParseException::cannotParse($input, 'quantity', count($terms) > 1
                 ? 'the parts do not share a unit dimension'
-                : sprintf('unknown unit "%s"', $terms[0]['unit']));
+                : $this->unknownUnit($terms[0]['unit']));
 
         $quantities = array_map(
             fn (array $term) => new Quantity(
@@ -113,7 +120,7 @@ final readonly class QuantityParser
     {
         try {
             return $this->parse($input, $prefer, $locale);
-        } catch (ParseException|IncompatibleUnitsException) {
+        } catch (ParseException|IncompatibleUnitsException|UnknownUnitException|ArithmeticException) {
             return null;
         }
     }
@@ -145,6 +152,10 @@ final readonly class QuantityParser
     /**
      * Splits the text into signed numeric terms, each with its unit text.
      *
+     * A sign carries over to the terms after it until another sign or a "+" replaces it, so
+     * "-5 ft 6 in" is -66 in, while "5 ft -3 in", "5 ft, -3 in" and "-5 ft + 3 in" subtract.
+     * Doubled signs multiply, the way they do in arithmetic: "--5 m" is 5 m.
+     *
      * @return non-empty-list<array{value: BigRational, unit: string, significantFigures: ?int}>
      */
     private function terms(string $text, string $input, ?string $locale = null): array
@@ -161,19 +172,31 @@ final readonly class QuantityParser
                 break;
             }
 
-            if ($terms === [] && trim($matches['pre']) !== '') {
+            // Before the first term, only a "+" sign may come first: "+5 m".
+            if ($terms === [] && ! in_array(trim($matches['pre']), ['', '+'], true)) {
                 break;
             }
 
             $offset += strlen($matches[0]);
             $value = NumberParser::fromMatches(['sign' => ''] + $matches);
             $symbol = trim($matches['symbol'] ?? '');
+            $signs = ($matches['sign'] ?? '').($matches['sign2'] ?? '');
 
-            if ($terms === []) {
-                $negative = ($matches['sign'] ?? '') === '-' || ($matches['sign2'] ?? '') === '-';
+            if ($signs !== '' || trim($matches['pre']) === '+') {
+                $negative = substr_count($signs, '-') % 2 === 1;
+            }
+
+            // "5e m" is a number with its exponent missing, not 5 e⋅m.
+            if (preg_match('/\G[eE][-+]?(?![\p{L}\d])/u', $text, $_, 0, $offset)) {
+                throw ParseException::cannotParse($input, 'quantity', 'the exponent is missing its digits');
             }
 
             [$unit, $offset] = $this->unitText($text, $offset);
+
+            // "9 am" and "5pm" are times of day, not attometres and picometres.
+            if (preg_match('/^(?:am|pm|a\.m\.?|p\.m\.?)$/i', $unit) && $unit !== 'Pm') {
+                throw ParseException::cannotParse($input, 'quantity', sprintf('"%s" is a time of day', $unit));
+            }
 
             // A unit named in the locale's language, like "Fuß", is read as its Unitary symbol.
             if ($locale !== null && $unit !== '') {
@@ -223,11 +246,19 @@ final readonly class QuantityParser
     {
         preg_match('/\G(?:[^\d½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅐⅛⅜⅝⅞⅑⅒]|(?<=[\/^])-?\d+|(?<=\/)\d+(?=\s?\p{L})|(?<=\p{L})[23](?![\d.,\/]|\s*\d))*/u', $text, $matches, 0, $offset);
         // Units end at the next connector, which may be followed by another term's currency symbol ("$20/day + $300/week").
-        $raw = (string) preg_replace('/(?:\s*(?:,|\+|&)|\s+and\b).*$/isu', '', $matches[0] ?? '');
+        // A sign before the next number starts the next term: "5 ft -3 in".
+        $raw = (string) preg_replace('/(?:\s*(?:,|\+|&)|\s+and\b|\s+-[-\s]*$).*$/isu', '', $matches[0] ?? '');
         $unit = $raw;
 
         // Leave connectors and whitespace for the next term to consume.
         return [trim($unit), $offset + strlen(rtrim($unit))];
+    }
+
+    private function unknownUnit(string $unit): string
+    {
+        $suggestions = array_map(fn (string $suggestion) => sprintf('"%s"', $suggestion), $this->units->suggestions($unit, 1));
+
+        return sprintf('unknown unit "%s"', $unit).($suggestions === [] ? '' : sprintf(' (did you mean %s?)', $suggestions[0]));
     }
 
     private function isCurrency(string $text): bool

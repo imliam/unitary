@@ -10,11 +10,13 @@ use Unitary\Currency\ExchangeRate;
 use Unitary\Currency\ExchangeRateProvider;
 use Unitary\Currency\HistoricalExchangeRateProvider;
 use Unitary\Exceptions\ExchangeRateUnavailableException;
+use Unitary\Exceptions\UnitaryException;
 
 /**
  * Tries each provider in turn: e.g. the ECB for majors, falling back to a
  * broader API for everything else, or to fixed rates when offline. Historical
- * lookups skip providers that only know today's rates.
+ * lookups skip providers that only know today's rates. Any Unitary exception
+ * from a provider (an outage, a malformed response...) moves on to the next.
  */
 final readonly class ChainedExchangeRates implements HistoricalExchangeRateProvider
 {
@@ -33,7 +35,7 @@ final readonly class ChainedExchangeRates implements HistoricalExchangeRateProvi
         foreach ($this->providers as $provider) {
             try {
                 return $provider->rate($from, $to);
-            } catch (ExchangeRateUnavailableException $e) {
+            } catch (UnitaryException $e) {
                 $last = $e;
             }
         }
@@ -52,7 +54,7 @@ final readonly class ChainedExchangeRates implements HistoricalExchangeRateProvi
 
             try {
                 return $provider->rateAt($from, $to, $date);
-            } catch (ExchangeRateUnavailableException $e) {
+            } catch (UnitaryException $e) {
                 $last = $e;
             }
         }

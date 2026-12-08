@@ -32,6 +32,9 @@ final class LocalizedUnitNames
      */
     private static array $names = [];
 
+    /** @var array<string, list<string>> */
+    private static array $conjunctions = [];
+
     /** @var array<string, string>|null CLDR unit id → Unitary symbol */
     private static ?array $symbols = null;
 
@@ -62,6 +65,18 @@ final class LocalizedUnitNames
      */
     public static function conjunctions(string $locale): array
     {
+        return self::$conjunctions[$locale] ??= self::findConjunctions($locale);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function findConjunctions(string $locale): array
+    {
+        if (! class_exists(ResourceBundle::class)) {
+            return [];
+        }
+
         $conjunctions = [];
 
         foreach (self::localeChain($locale) as $candidate) {

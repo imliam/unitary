@@ -15,7 +15,7 @@ use Unitary\Exceptions\ParseException;
  *
  * Conversions between sRGB-based spaces (hex, rgb, hsl, hsv, hwb, cmyk) are direct; everything else
  * goes through CIE XYZ (D65) using the CSS Color Level 4 maths. Values are never gamut-mapped,
- * except by {@see Hex}, which clamps each channel to 0-255.
+ * except by {@see Hex} and {@see Rgb::clamp()}, which use the CSS Color 4 gamut-mapping algorithm.
  */
 abstract readonly class Color implements JsonSerializable, Stringable
 {
