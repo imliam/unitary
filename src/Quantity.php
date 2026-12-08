@@ -23,6 +23,7 @@ use Unitary\Formatting\UnitNames;
 use Unitary\Parsing\NumberParser;
 use Unitary\Preferences\UnitPreferences;
 use Unitary\Support\Exact;
+use Unitary\Support\Root;
 use Unitary\Units\Ratio;
 use Unitary\Units\Temperature;
 use Unitary\Units\TemperatureDifference;
@@ -82,6 +83,135 @@ final readonly class Quantity implements JsonSerializable, Stringable
     public static function parse(string $input, ?string $locale = null): self
     {
         return Unitary::converter()->parseQuantity($input, locale: $locale);
+    }
+
+    /**
+     * Rebuilds a quantity from jsonSerialize() output, as a JSON string or a decoded array.
+     * The exact "fraction" is used when present, so non-terminating values round-trip exactly.
+     *
+     * @param  string|array<mixed>  $json
+     * @return self<Unit>
+     *
+     * @throws InvalidArgumentException when the JSON isn't a quantity
+     */
+    public static function fromJson(string|array $json): self
+    {
+        if (is_string($json)) {
+            try {
+                $json = json_decode($json, true, 16, JSON_THROW_ON_ERROR);
+            } catch (\JsonException $e) {
+                throw new InvalidArgumentException('Unable to read a quantity from invalid JSON: '.$e->getMessage(), previous: $e);
+            }
+
+            if (! is_array($json)) {
+                throw new InvalidArgumentException('A quantity in JSON must be an object with "value" and "unit" keys');
+            }
+        }
+
+        $number = fn (string $key): int|float|string|null => match (true) {
+            ! isset($json[$key]) => null,
+            is_string($json[$key]) || is_int($json[$key]) || is_float($json[$key]) => $json[$key],
+            default => throw new InvalidArgumentException(sprintf('The "%s" of a quantity in JSON must be a number', $key)),
+        };
+
+        $value = $number('fraction') ?? $number('value') ?? throw new InvalidArgumentException('A quantity in JSON needs a "value"');
+        $unit = $json['unit'] ?? null;
+
+        if (! is_string($unit)) {
+            throw new InvalidArgumentException('A quantity in JSON needs a "unit"');
+        }
+
+        $converter = Unitary::converter();
+        $dimension = is_string($json['dimension'] ?? null) ? Dimension::tryFrom($json['dimension']) : null;
+        $unit = $unit === '' ? Ratio::One : $converter->units()->resolve($unit, $dimension);
+
+        return new self($value, $unit, $converter, $number('uncertaintyFraction') ?? $number('uncertainty'));
+    }
+
+    /**
+     * The total of several quantities, in the first one's unit. Takes quantities, or a
+     * single iterable of them: Quantity::sum($a, $b) or Quantity::sum($collection).
+     *
+     * Each one is added with plus(), so with temperatures, every one after the first is
+     * read as a change: sum(20 °C, 5 °C) is 25 °C.
+     *
+     * @param  self<Unit>|iterable<self<Unit>>  ...$quantities
+     * @return self<Unit>
+     *
+     * @throws InvalidArgumentException when there are no quantities
+     */
+    public static function sum(self|iterable ...$quantities): self
+    {
+        $quantities = self::collect($quantities, 'sum');
+        $total = array_shift($quantities);
+
+        foreach ($quantities as $quantity) {
+            $total = $total->plus($quantity);
+        }
+
+        return $total;
+    }
+
+    /**
+     * The mean of several quantities, in the first one's unit. Unlike sum(), temperatures
+     * are averaged as readings: the average of 20 °C and 50 °F is 15 °C.
+     *
+     * @param  self<Unit>|iterable<self<Unit>>  ...$quantities
+     * @return self<Unit>
+     *
+     * @throws InvalidArgumentException when there are no quantities
+     */
+    public static function average(self|iterable ...$quantities): self
+    {
+        $quantities = self::collect($quantities, 'average');
+        $first = array_shift($quantities);
+        $total = $first;
+
+        foreach ($quantities as $quantity) {
+            $total = $total->plus($quantity->to($first->unit));
+        }
+
+        return $total->dividedBy(count($quantities) + 1);
+    }
+
+    /**
+     * The smallest of several quantities, as given (not converted). Ties go to the first.
+     *
+     * @param  self<Unit>|iterable<self<Unit>>  ...$quantities
+     * @return self<Unit>
+     *
+     * @throws InvalidArgumentException when there are no quantities
+     */
+    public static function min(self|iterable ...$quantities): self
+    {
+        $quantities = self::collect($quantities, 'min');
+        $min = array_shift($quantities);
+
+        foreach ($quantities as $quantity) {
+            $min = $quantity->isLessThan($min) ? $quantity : $min;
+        }
+
+        return $min;
+    }
+
+    /**
+     * The largest of several quantities, as given (not converted). Ties go to the first.
+     *
+     * @param  self<Unit>|iterable<self<Unit>>  ...$quantities
+     * @return self<Unit>
+     *
+     * @throws InvalidArgumentException when there are no quantities
+     */
+    public static function max(self|iterable ...$quantities): self
+    {
+        $quantities = self::collect($quantities, 'max');
+        $max = array_shift($quantities);
+
+        foreach ($quantities as $quantity) {
+            $max = $quantity->isGreaterThan($max) ? $quantity : $max;
+        }
+
+        return $max;
     }
 
     /**
@@ -265,6 +395,8 @@ final readonly class Quantity implements JsonSerializable, Stringable
      */
     public function plus(self|BigNumber|int|float|string $that): self
     {
+        $that = $this->coerce($that);
+
         // A difference plus a temperature is that temperature, shifted.
         if ($this->unit instanceof TemperatureDifference && $that instanceof self && $that->unit instanceof Temperature) {
             return $that->plus($this); // @phpstan-ignore return.type (the extension types this as the temperature)
@@ -272,7 +404,7 @@ final readonly class Quantity implements JsonSerializable, Stringable
 
         [$value, $uncertainty] = $this->operand($that, asChange: true);
 
-        return $this->derive($this->value->plus($value), $this->unit, self::sum($this->uncertainty, $uncertainty), $that);
+        return $this->derive($this->value->plus($value), $this->unit, self::addUncertainties($this->uncertainty, $uncertainty), $that);
     }
 
     /**
@@ -285,6 +417,8 @@ final readonly class Quantity implements JsonSerializable, Stringable
      */
     public function minus(self|BigNumber|int|float|string $that): self
     {
+        $that = $this->coerce($that);
+
         if ($this->unit instanceof TemperatureDifference && $that instanceof self && $that->unit instanceof Temperature) {
             throw IncompatibleUnitsException::between($that->unit, $this->unit);
         }
@@ -293,7 +427,7 @@ final readonly class Quantity implements JsonSerializable, Stringable
         [$value, $uncertainty] = $this->operand($that, asChange: ! $difference);
         $unit = $difference ? $this->unit->difference() : $this->unit;
 
-        return $this->derive($this->value->minus($value), $unit, self::sum($this->uncertainty, $uncertainty), $that); // @phpstan-ignore return.type (the extension types temperature − temperature as a difference)
+        return $this->derive($this->value->minus($value), $unit, self::addUncertainties($this->uncertainty, $uncertainty), $that); // @phpstan-ignore return.type (the extension types temperature − temperature as a difference)
     }
 
     /**
@@ -305,6 +439,8 @@ final readonly class Quantity implements JsonSerializable, Stringable
      */
     public function multipliedBy(self|BigNumber|int|float|string $that): self
     {
+        $that = $this->coerce($that);
+
         if (! $that instanceof self) {
             $factor = NumberParser::parse($that);
 
@@ -314,7 +450,7 @@ final readonly class Quantity implements JsonSerializable, Stringable
         [$value, $unit, $scale] = $this->combine($that, 1);
 
         // First-order propagation: δ(ab) = |b|δa + |a|δb.
-        $uncertainty = self::sum(
+        $uncertainty = self::addUncertainties(
             $this->uncertainty?->multipliedBy($that->value->abs()),
             $that->uncertainty?->multipliedBy($this->value->abs()),
         )?->multipliedBy($scale);
@@ -330,6 +466,8 @@ final readonly class Quantity implements JsonSerializable, Stringable
      */
     public function dividedBy(self|BigNumber|int|float|string $that): self
     {
+        $that = $this->coerce($that);
+
         if (! $that instanceof self) {
             $divisor = NumberParser::parse($that);
 
@@ -347,7 +485,7 @@ final readonly class Quantity implements JsonSerializable, Stringable
         [$value, $unit, $scale] = $this->combine($that, -1);
 
         // δ(a/b) = δa/|b| + |a|δb/b².
-        $uncertainty = self::sum(
+        $uncertainty = self::addUncertainties(
             $this->uncertainty?->dividedBy($that->value->abs()),
             $that->uncertainty?->multipliedBy($this->value->abs())->dividedBy($that->value->power(2)),
         )?->multipliedBy($scale);
@@ -392,21 +530,193 @@ final readonly class Quantity implements JsonSerializable, Stringable
     }
 
     /**
+     * Rounds the value to a number of decimal places, keeping the unit. Negative
+     * places round to tens, hundreds and so on: 1234 m rounded to -2 is 1200 m.
+     *
+     * @return self<TUnit>
+     *
+     * @throws ArithmeticException with RoundingMode::Unnecessary when rounding is necessary
+     */
+    public function round(int $decimals = 0, RoundingMode $mode = RoundingMode::HalfUp): self
+    {
+        if (abs($decimals) > Exact::MAX_DIGITS) {
+            throw ArithmeticException::tooLarge('number of decimal places');
+        }
+
+        $value = ArithmeticException::guard(function () use ($decimals, $mode): BigRational {
+            if ($decimals >= 0) {
+                return $this->value->toScale($decimals, $mode)->toBigRational();
+            }
+
+            $step = Exact::power(BigRational::ten(), -$decimals);
+
+            return $this->value->dividedBy($step)->toScale(0, $mode)->toBigRational()->multipliedBy($step);
+        });
+
+        return $this->derive($value, $this->unit, $this->uncertainty);
+    }
+
+    /**
+     * Rounds the value down (towards negative infinity) to a number of decimal places.
+     *
+     * @return self<TUnit>
+     */
+    public function floor(int $decimals = 0): self
+    {
+        return $this->round($decimals, RoundingMode::Floor);
+    }
+
+    /**
+     * Rounds the value up (towards positive infinity) to a number of decimal places.
+     *
+     * @return self<TUnit>
+     */
+    public function ceil(int $decimals = 0): self
+    {
+        return $this->round($decimals, RoundingMode::Ceiling);
+    }
+
+    /**
+     * The square root: 9 m² → 3 m, 4 ha → 200 m.
+     *
+     * @see self::root()
+     *
+     * @return self<Unit>
+     */
+    public function sqrt(): self
+    {
+        return $this->root(2);
+    }
+
+    /**
+     * The nth root. Each power in the unit is divided by n (m²/s² → m/s, km³ → km), going
+     * through SI units where needed (ha → m, L → m for a cube root). The value is exact
+     * for perfect powers (√(9/4) = 3/2) and otherwise has DEFAULT_PRECISION significant digits.
+     *
+     * @return self<Unit>
+     *
+     * @throws InvalidArgumentException when n is less than 1
+     * @throws IncompatibleUnitsException when no unit has this one as its nth power (√m, √°C)
+     * @throws ArithmeticException for an even root of a negative value
+     */
+    public function root(int $n): self
+    {
+        if ($n < 1) {
+            throw new InvalidArgumentException('A root must be a whole number of at least 1');
+        }
+
+        [$unit, $via] = Root::unit($this->unit, $n, $this->converter()->units());
+        $quantity = $via === $this->unit ? $this : $this->to($via);
+        $value = Root::of($quantity->value, $n, self::DEFAULT_PRECISION);
+        $uncertainty = $quantity->uncertainty;
+
+        if ($uncertainty !== null) {
+            // δ(a^(1/n)) = δa / (n·|a|^(1−1/n)) = δa·|r| / (n·|a|). At zero, the worst case is ⁿ√δa.
+            $uncertainty = $quantity->value->isZero()
+                ? Root::of($uncertainty, $n, self::DEFAULT_PRECISION)
+                : $uncertainty->multipliedBy($value->abs())->dividedBy($quantity->value->abs()->multipliedBy($n));
+        }
+
+        return $this->derive($value, $unit, $uncertainty);
+    }
+
+    /**
      * Compares against another quantity (converted into this unit) or a plain number.
      *
      * @param  self<Unit>|BigNumber|int|float|string  $that
      */
     public function compareTo(self|BigNumber|int|float|string $that): int
     {
+        $that = $this->coerce($that);
+
         return $this->value->compareTo($this->operand($that)[0]);
     }
 
     /**
+     * Whether the values are equal, or within an absolute tolerance of each other. The
+     * tolerance may be a quantity, or a number in this quantity's unit; a temperature
+     * tolerance is a change, so 1 °F means within 1 Fahrenheit degree.
+     *
      * @param  self<Unit>|BigNumber|int|float|string  $that
+     * @param  self<Unit>|BigNumber|int|float|string|null  $tolerance
+     *
+     * @throws InvalidArgumentException when the tolerance is negative
      */
-    public function isEqualTo(self|BigNumber|int|float|string $that): bool
+    public function isEqualTo(self|BigNumber|int|float|string $that, self|BigNumber|int|float|string|null $tolerance = null): bool
     {
-        return $this->compareTo($that) === 0;
+        if ($tolerance === null) {
+            return $this->compareTo($that) === 0;
+        }
+
+        $tolerance = $this->operand($tolerance, asChange: true)[0];
+
+        if ($tolerance->isNegative()) {
+            throw new InvalidArgumentException('A tolerance cannot be negative');
+        }
+
+        return $this->value->minus($this->operand($that)[0])->abs()->isLessThanOrEqualTo($tolerance);
+    }
+
+    /**
+     * Whether the value lies between two others, including them unless $inclusive is false.
+     *
+     * @param  self<Unit>|BigNumber|int|float|string  $min
+     * @param  self<Unit>|BigNumber|int|float|string  $max
+     */
+    public function isBetween(self|BigNumber|int|float|string $min, self|BigNumber|int|float|string $max, bool $inclusive = true): bool
+    {
+        return $inclusive
+            ? $this->compareTo($min) >= 0 && $this->compareTo($max) <= 0
+            : $this->compareTo($min) > 0 && $this->compareTo($max) < 0;
+    }
+
+    /**
+     * Whether to() would work for this unit. Never throws and never touches the network:
+     * unknown units are false, and other currencies are true when exchange rates are set up.
+     */
+    public function canConvertTo(Unit|string $unit): bool
+    {
+        try {
+            $registry = $this->converter()->units();
+            $target = $registry->tryResolve($unit, $this->unit->dimension());
+
+            if ($target === null) {
+                return false;
+            }
+
+            $target = $registry->canonical($target);
+
+            if ($this->unit instanceof TemperatureDifference && $target instanceof Temperature) {
+                $target = $target->difference();
+            }
+
+            if ($target === $this->unit) {
+                return true;
+            }
+
+            if (! Converter::compatible($this->unit, $target)) {
+                return false;
+            }
+
+            $from = self::currencyOf($this->unit);
+            $to = self::currencyOf($target);
+
+            return $from === null || $to === null || $from === $to || $this->converter()->exchangeRates() !== null;
+        } catch (UnitaryException|MathException) {
+            return false;
+        }
+    }
+
+    /**
+     * @throws IncompatibleUnitsException when a compound mixes currencies
+     */
+    private static function currencyOf(Unit $unit): ?Currency
+    {
+        return match (true) {
+            $unit instanceof Currency => $unit,
+            $unit instanceof CompoundUnit => $unit->currency()[0] ?? null,
+            default => null,
+        };
     }
 
     /**
@@ -631,19 +941,32 @@ final readonly class Quantity implements JsonSerializable, Stringable
     }
 
     /**
-     * @return array{value: string, unit: string, unitName: string, dimension: string, uncertainty?: string}
+     * A value that doesn't terminate within DEFAULT_PRECISION digits also gets its exact
+     * "fraction" (and "uncertaintyFraction" likewise), so fromJson() can restore it exactly.
+     *
+     * @return array{value: string, unit: string, unitName: string, dimension: string, fraction?: string, uncertainty?: string, uncertaintyFraction?: string}
      */
     public function jsonSerialize(): array
     {
+        $decimal = $this->toDecimal();
         $json = [
-            'value' => (string) $this->toDecimal(),
+            'value' => (string) $decimal,
             'unit' => $this->unit->symbol(),
             'unitName' => $this->unit->name(),
             'dimension' => $this->unit->dimension()->value,
         ];
 
+        if (! $decimal->toBigRational()->isEqualTo($this->value)) {
+            $json['fraction'] = (string) $this->value;
+        }
+
         if ($this->uncertainty !== null) {
-            $json['uncertainty'] = (string) (new self($this->uncertainty, $this->unit))->toDecimal();
+            $uncertainty = (new self($this->uncertainty, $this->unit))->toDecimal();
+            $json['uncertainty'] = (string) $uncertainty;
+
+            if (! $uncertainty->toBigRational()->isEqualTo($this->uncertainty)) {
+                $json['uncertaintyFraction'] = (string) $this->uncertainty;
+            }
         }
 
         return $json;
@@ -815,6 +1138,22 @@ final readonly class Quantity implements JsonSerializable, Stringable
     }
 
     /**
+     * Reads a string that isn't a plain number as a quantity, so "5 m" may be
+     * passed anywhere a Quantity can: ->plus('50 cm'), ->isBetween('1 m', '2 m').
+     *
+     * @param  self<Unit>|BigNumber|int|float|string  $that
+     * @return self<Unit>|BigNumber|int|float|string
+     */
+    private function coerce(self|BigNumber|int|float|string $that): self|BigNumber|int|float|string
+    {
+        if (! is_string($that) || NumberParser::tryParse($that) !== null) {
+            return $that;
+        }
+
+        return $this->converter()->parseQuantity($that, $this->unit->dimension());
+    }
+
+    /**
      * The other side of a sum, in this quantity's unit. With $asChange, a
      * temperature added to a temperature is read as a difference on its scale.
      *
@@ -823,6 +1162,8 @@ final readonly class Quantity implements JsonSerializable, Stringable
      */
     private function operand(self|BigNumber|int|float|string $that, bool $asChange = false): array
     {
+        $that = $this->coerce($that);
+
         if (! $that instanceof self) {
             return [NumberParser::parse($that), null];
         }
@@ -841,7 +1182,34 @@ final readonly class Quantity implements JsonSerializable, Stringable
         return [$converted->value, $converted->uncertainty];
     }
 
-    private static function sum(?BigRational $a, ?BigRational $b): ?BigRational
+    /**
+     * The quantities passed to an aggregate, either directly or as one iterable.
+     *
+     * @param  array<self<Unit>|iterable<mixed>>  $arguments
+     * @return non-empty-list<self<Unit>>
+     *
+     * @throws InvalidArgumentException
+     */
+    private static function collect(array $arguments, string $method): array
+    {
+        $arguments = array_values($arguments);
+        $items = count($arguments) === 1 && ! $arguments[0] instanceof self ? $arguments[0] : $arguments;
+        $quantities = [];
+
+        foreach ($items as $item) {
+            $quantities[] = $item instanceof self
+                ? $item
+                : throw new InvalidArgumentException(sprintf('Quantity::%s() only takes quantities, not %s', $method, get_debug_type($item)));
+        }
+
+        if ($quantities === []) {
+            throw new InvalidArgumentException(sprintf('Quantity::%s() needs at least one quantity', $method));
+        }
+
+        return $quantities;
+    }
+
+    private static function addUncertainties(?BigRational $a, ?BigRational $b): ?BigRational
     {
         return $a === null ? $b : ($b === null ? $a : $a->plus($b));
     }

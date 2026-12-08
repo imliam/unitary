@@ -21,6 +21,7 @@ use Unitary\Units\TemperatureDifference;
  *     Quantity<Length::Meter>->to('ft')                   →  Quantity<Length::Foot>
  *     Quantity<Speed::KilometerPerHour>->simplify()       →  Quantity<Speed::MeterPerSecond>
  *     Quantity<Temperature::Celsius> − Quantity<Temperature::Celsius>  →  Quantity<TemperatureDifference::Celsius>
+ *     Quantity<Area::Hectare>->sqrt()                     →  Quantity<Length::Meter>
  */
 final class QuantityMethodReturnTypeExtension implements DynamicMethodReturnTypeExtension
 {
@@ -31,7 +32,7 @@ final class QuantityMethodReturnTypeExtension implements DynamicMethodReturnType
 
     public function isMethodSupported(MethodReflection $methodReflection): bool
     {
-        return in_array($methodReflection->getName(), ['to', 'multipliedBy', 'dividedBy', 'power', 'simplify', 'plus', 'minus'], true);
+        return in_array($methodReflection->getName(), ['to', 'multipliedBy', 'dividedBy', 'power', 'simplify', 'plus', 'minus', 'sqrt', 'root'], true);
     }
 
     public function getTypeFromMethodCall(MethodReflection $methodReflection, MethodCall $methodCall, Scope $scope): ?Type
@@ -66,6 +67,15 @@ final class QuantityMethodReturnTypeExtension implements DynamicMethodReturnType
                 $powered = is_int($exponent) ? UnitTypes::combine('power', $unit, $exponent)[0] : null;
 
                 return $powered === null ? null : UnitTypes::quantityType($powered);
+
+            case 'sqrt':
+            case 'root':
+                $n = $methodReflection->getName() === 'sqrt' ? 2 : ($argType === null ? null : UnitTypes::literal($argType));
+
+                // √m and √°C throw at runtime (QuantityDimensionRule reports it); no type here.
+                $root = is_int($n) ? UnitTypes::root($unit, $n)[0] : null;
+
+                return $root === null ? null : UnitTypes::quantityType($root);
         }
 
         // multipliedBy / dividedBy another quantity of a known unit.

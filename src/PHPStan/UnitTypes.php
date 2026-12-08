@@ -13,6 +13,7 @@ use Unitary\CompoundUnit;
 use Unitary\Converter;
 use Unitary\Dimension;
 use Unitary\Quantity;
+use Unitary\Support\Root;
 use Unitary\Unit;
 use Unitary\UnitRegistry;
 
@@ -138,6 +139,23 @@ final class UnitTypes
             $method === 'multipliedBy' => CompoundUnit::product($unit, $other),
             default => CompoundUnit::quotient($unit, $other),
         }));
+
+        return [$result instanceof Unit ? $result : null, $error];
+    }
+
+    /**
+     * The unit of a quantity's nth root, as Quantity::root() works it out at runtime;
+     * or the error it would throw (√m has no unit).
+     *
+     * @return array{?Unit, ?Throwable}
+     */
+    public static function root(Unit $unit, int $n): array
+    {
+        if ($n < 1) {
+            return [null, null];
+        }
+
+        [$result, $error] = self::attempt(fn () => Root::unit($unit, $n, self::converter()->units())[0]);
 
         return [$result instanceof Unit ? $result : null, $error];
     }

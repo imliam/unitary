@@ -8,6 +8,7 @@ use PhpParser\Node\Arg;
 use PHPStan\Analyser\Scope;
 use PHPStan\Type\ObjectType;
 use PHPStan\Type\Type;
+use PHPStan\Type\TypeCombinator;
 use PHPStan\Type\VerbosityLevel;
 use ReflectionMethod;
 use Throwable;
@@ -116,6 +117,19 @@ final class ConversionCall
         }
 
         return $positional;
+    }
+
+    /**
+     * tryConvert() and try_convert(): convert()'s type, or null. A literal that can't be
+     * converted isn't typed as null, since units registered at runtime may make it work.
+     *
+     * @param  array<Arg>  $args
+     */
+    public static function tryConvert(array $args, Scope $scope): ?Type
+    {
+        [$type, $error] = self::analyse('convert', $args, $scope);
+
+        return $type === null || $error !== null ? null : TypeCombinator::addNull($type);
     }
 
     public static function isQuantity(Type $type): bool

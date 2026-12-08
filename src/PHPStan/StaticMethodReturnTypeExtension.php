@@ -13,7 +13,7 @@ use Unitary\Quantity;
 use Unitary\Unitary;
 
 /**
- * Unitary::convert(), Unitary::quantity(), Unitary::unit(), Quantity::of() and Quantity::parse() with literals.
+ * Unitary::convert(), Unitary::tryConvert(), Unitary::quantity(), Unitary::unit(), Quantity::of() and Quantity::parse() with literals.
  */
 final class StaticMethodReturnTypeExtension implements DynamicStaticMethodReturnTypeExtension
 {
@@ -31,11 +31,15 @@ final class StaticMethodReturnTypeExtension implements DynamicStaticMethodReturn
 
     public function isStaticMethodSupported(MethodReflection $methodReflection): bool
     {
-        return in_array($methodReflection->getName(), $this->class === Quantity::class ? ['of', 'parse'] : ['convert', 'quantity', 'unit'], true);
+        return in_array($methodReflection->getName(), $this->class === Quantity::class ? ['of', 'parse'] : ['convert', 'tryConvert', 'quantity', 'unit'], true);
     }
 
     public function getTypeFromStaticMethodCall(MethodReflection $methodReflection, StaticCall $methodCall, Scope $scope): ?Type
     {
+        if ($this->class === Unitary::class && $methodReflection->getName() === 'tryConvert') {
+            return ConversionCall::tryConvert($methodCall->getArgs(), $scope);
+        }
+
         return ConversionCall::analyse(self::operation($this->class, $methodReflection->getName()), $methodCall->getArgs(), $scope)[0];
     }
 

@@ -11,6 +11,7 @@ use PHPStan\Rules\Rule;
 use PHPStan\Rules\RuleErrorBuilder;
 use Unitary\Converter;
 use Unitary\Exceptions\UnitaryException;
+use Unitary\Parsing\NumberParser;
 use Unitary\PHPStan\UnitTypes;
 use Unitary\Unit;
 use Unitary\Units\Temperature;
@@ -22,6 +23,7 @@ use Unitary\Units\TemperatureDifference;
  *     $length->plus($mass)         Cannot add mass to length
  *     $length->to('kg')            Cannot convert length to kg (mass)
  *     $length->isGreaterThan($t)   Cannot compare length with time
+ *     $length->sqrt()              Cannot take the square root of m
  *
  * @implements Rule<MethodCall>
  */
@@ -36,6 +38,7 @@ final class QuantityDimensionRule implements Rule
         'isGreaterThanOrEqualTo' => 'compare %1$s with %2$s',
         'isLessThan' => 'compare %1$s with %2$s',
         'isLessThanOrEqualTo' => 'compare %1$s with %2$s',
+        'isBetween' => 'compare %1$s with %2$s',
         'withUncertainty' => 'use %2$s as the uncertainty of %1$s',
     ];
 
@@ -55,6 +58,10 @@ final class QuantityDimensionRule implements Rule
         $units = $unitType === null ? [] : UnitTypes::units($unitType);
         $arg = $node->getArgs()[0] ?? null;
 
+        if (in_array($method, ['sqrt', 'root'], true) && count($units) === 1) {
+            return $this->checkRoot($method, $units[0], $arg === null ? null : $scope->getType($arg->value));
+        }
+
         if ($units === [] || $arg === null || (! in_array($method, ['to', 'power', 'multipliedBy', 'dividedBy'], true) && ! isset(self::VERBS[$method]))) {
             return [];
         }
@@ -69,16 +76,68 @@ final class QuantityDimensionRule implements Rule
             return $this->checkCombination($method, $units, $argType);
         }
 
-        $otherUnitType = UnitTypes::quantityUnit($argType);
-        $others = $otherUnitType === null ? [] : UnitTypes::units($otherUnitType);
+        // isBetween($min, $max) checks both bounds.
+        $argTypes = [$argType];
 
-        if ($others === [] || $this->anyCompatible($units, $others, $method)) {
+        if ($method === 'isBetween' && isset($node->getArgs()[1])) {
+            $argTypes[] = $scope->getType($node->getArgs()[1]->value);
+        }
+
+        $errors = [];
+
+        foreach ($argTypes as $type) {
+            $otherUnitType = UnitTypes::quantityUnit($type);
+            $others = $otherUnitType === null ? [] : UnitTypes::units($otherUnitType);
+
+            // ->plus('50 cm'): a literal string that isn't a plain number is read as a quantity.
+            if ($others === [] && count($strings = $type->getConstantStrings()) === 1 && NumberParser::tryParse($strings[0]->getValue()) === null) {
+                $text = $strings[0]->getValue();
+
+                try {
+                    $others = [UnitTypes::converter()->parseQuantity($text, $units[0]->dimension())->unit()];
+                } catch (UnitaryException $e) {
+                    $errors[] = RuleErrorBuilder::message('Unitary: '.rtrim($e->getMessage(), '.').'.')
+                        ->identifier('unitary.invalidLiteral')
+                        ->build();
+
+                    continue;
+                }
+            }
+
+            if ($others === [] || $this->anyCompatible($units, $others, $method)) {
+                continue;
+            }
+
+            $errors[] = RuleErrorBuilder::message(sprintf('Unitary: Cannot '.self::VERBS[$method].'.', self::describe($units), self::describe($others)))
+                ->identifier('unitary.incompatibleDimensions')
+                ->build();
+        }
+
+        return $errors;
+    }
+
+    /**
+     * Quantity::of(4, 'm')->sqrt() throws at runtime: no unit squared gives m.
+     *
+     * @return list<\PHPStan\Rules\IdentifierRuleError>
+     */
+    private function checkRoot(string $method, Unit $unit, ?\PHPStan\Type\Type $argType): array
+    {
+        $n = $method === 'sqrt' ? 2 : ($argType === null ? null : UnitTypes::literal($argType));
+
+        if (! is_int($n)) {
+            return [];
+        }
+
+        [, $error] = UnitTypes::root($unit, $n);
+
+        if (! $error instanceof UnitaryException) {
             return [];
         }
 
         return [
-            RuleErrorBuilder::message(sprintf('Unitary: Cannot '.self::VERBS[$method].'.', self::describe($units), self::describe($others)))
-                ->identifier('unitary.incompatibleDimensions')
+            RuleErrorBuilder::message('Unitary: '.rtrim($error->getMessage(), '.').'.')
+                ->identifier('unitary.invalidRoot')
                 ->build(),
         ];
     }

@@ -32,6 +32,25 @@ final class Unitary
         self::$converter = $converter;
     }
 
+    /**
+     * Registers units (for example your own enum cases) with the current converter's registry.
+     */
+    public static function register(Unit ...$units): void
+    {
+        self::converter()->units()->register(...$units);
+    }
+
+    /**
+     * Restores the default converter and a fresh default unit registry, forgetting
+     * registered units and exchange rate providers. Useful between tests, and between
+     * jobs in long-running workers.
+     */
+    public static function reset(): void
+    {
+        self::$converter = null;
+        UnitRegistry::resetDefault();
+    }
+
     public static function useExchangeRates(?ExchangeRateProvider $provider): void
     {
         self::converter()->useExchangeRates($provider);

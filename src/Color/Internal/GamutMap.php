@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Unitary\Color\Internal;
 
 /**
- * Maps colors into the sRGB gamut with the CSS Color Level 4 algorithm
+ * Maps colors into the sRGB or Display P3 gamut with the CSS Color Level 4 algorithm
  * (https://www.w3.org/TR/css-color-4/#binsearch): reduce OKLCH chroma by binary
  * search, keeping lightness and hue, until clipping the result moves it less than
  * one just-noticeable difference (ΔEOK 0.02), then clip.
@@ -13,6 +13,7 @@ namespace Unitary\Color\Internal;
  * @internal
  *
  * @phpstan-import-type Vector3 from ColorMath
+ * @phpstan-import-type Matrix3 from ColorMath
  */
 final class GamutMap
 {
@@ -31,11 +32,33 @@ final class GamutMap
      */
     public static function toSrgb(array $rgb): array
     {
+        return self::map($rgb, ColorMath::SRGB_TO_XYZ, ColorMath::xyzToSrgb());
+    }
+
+    /**
+     * @param  Vector3  $rgb  gamma-encoded Display P3, possibly outside 0–1
+     * @return Vector3 gamma-encoded Display P3 within 0–1
+     */
+    public static function toDisplayP3(array $rgb): array
+    {
+        return self::map($rgb, ColorMath::P3_TO_XYZ, ColorMath::xyzToP3());
+    }
+
+    /**
+     * Both gamuts share the sRGB transfer curve, so only the matrices to and from XYZ differ.
+     *
+     * @param  Vector3  $rgb
+     * @param  Matrix3  $toXyz  linear RGB to XYZ (D65)
+     * @param  Matrix3  $fromXyz  XYZ (D65) to linear RGB
+     * @return Vector3
+     */
+    private static function map(array $rgb, array $toXyz, array $fromXyz): array
+    {
         if (self::inGamut($rgb)) {
             return self::clip($rgb);
         }
 
-        [$lightness, $chroma, $hue] = self::srgbToOklch($rgb);
+        [$lightness, $chroma, $hue] = self::rgbToOklch($rgb, $toXyz);
 
         // The conversion into sRGB and back leaves noise in the last bits, so
         // oklch(100% …) comes back as 0.9999999999999998.
@@ -50,7 +73,7 @@ final class GamutMap
         $current = $rgb;
         $clipped = self::clip($current);
 
-        if (self::deltaEOK($clipped, $current) < self::JND) {
+        if (self::deltaEOK($clipped, $current, $toXyz) < self::JND) {
             return $clipped;
         }
 
@@ -60,7 +83,7 @@ final class GamutMap
 
         while ($max - $min > self::EPSILON) {
             $chroma = ($min + $max) / 2;
-            $current = self::oklchToSrgb($lightness, $chroma, $hue);
+            $current = self::oklchToRgb($lightness, $chroma, $hue, $fromXyz);
 
             if ($minInGamut && self::inGamut($current)) {
                 $min = $chroma;
@@ -69,7 +92,7 @@ final class GamutMap
             }
 
             $clipped = self::clip($current);
-            $error = self::deltaEOK($clipped, $current);
+            $error = self::deltaEOK($clipped, $current, $toXyz);
 
             if ($error < self::JND) {
                 if (self::JND - $error < self::EPSILON) {
@@ -114,22 +137,24 @@ final class GamutMap
      *
      * @param  Vector3  $a
      * @param  Vector3  $b
+     * @param  Matrix3  $toXyz
      */
-    private static function deltaEOK(array $a, array $b): float
+    private static function deltaEOK(array $a, array $b, array $toXyz): float
     {
-        $labA = self::srgbToOklab($a);
-        $labB = self::srgbToOklab($b);
+        $labA = self::rgbToOklab($a, $toXyz);
+        $labB = self::rgbToOklab($b, $toXyz);
 
         return sqrt(($labA[0] - $labB[0]) ** 2 + ($labA[1] - $labB[1]) ** 2 + ($labA[2] - $labB[2]) ** 2);
     }
 
     /**
      * @param  Vector3  $rgb
+     * @param  Matrix3  $toXyz
      * @return Vector3
      */
-    private static function srgbToOklab(array $rgb): array
+    private static function rgbToOklab(array $rgb, array $toXyz): array
     {
-        $xyz = ColorMath::multiply(ColorMath::SRGB_TO_XYZ, ColorMath::linearise($rgb));
+        $xyz = ColorMath::multiply($toXyz, ColorMath::linearise($rgb));
         $lms = ColorMath::multiply(ColorMath::xyzToLms(), $xyz);
         $cbrt = static fn (float $value): float => $value < 0 ? -((-$value) ** (1 / 3)) : $value ** (1 / 3);
 
@@ -138,25 +163,27 @@ final class GamutMap
 
     /**
      * @param  Vector3  $rgb
+     * @param  Matrix3  $toXyz
      * @return Vector3 lightness, chroma, hue
      */
-    private static function srgbToOklch(array $rgb): array
+    private static function rgbToOklch(array $rgb, array $toXyz): array
     {
-        [$lightness, $a, $b] = self::srgbToOklab($rgb);
+        [$lightness, $a, $b] = self::rgbToOklab($rgb, $toXyz);
         [$chroma, $hue] = ColorMath::toPolar($a, $b, 0.0);
 
         return [$lightness, $chroma, $hue];
     }
 
     /**
+     * @param  Matrix3  $fromXyz
      * @return Vector3
      */
-    private static function oklchToSrgb(float $lightness, float $chroma, float $hue): array
+    private static function oklchToRgb(float $lightness, float $chroma, float $hue, array $fromXyz): array
     {
         [$a, $b] = ColorMath::fromPolar($chroma, $hue);
         [$l, $m, $s] = ColorMath::multiply(ColorMath::oklabToLms(), [$lightness, $a, $b]);
         $xyz = ColorMath::multiply(ColorMath::lmsToXyz(), [$l ** 3, $m ** 3, $s ** 3]);
 
-        return ColorMath::gammaEncode(ColorMath::multiply(ColorMath::xyzToSrgb(), $xyz));
+        return ColorMath::gammaEncode(ColorMath::multiply($fromXyz, $xyz));
     }
 }

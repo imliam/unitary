@@ -12,16 +12,21 @@ use PHPStan\Type\Type;
 
 /**
  * convert('5 kg') is Quantity<Mass::Kilogram>; convert('#fff') is Hex.
+ * quantity(5, 'kg') is Quantity<Mass::Kilogram>; try_convert('5 kg') is Quantity<Mass::Kilogram>|null.
  */
 final class ConvertFunctionReturnTypeExtension implements DynamicFunctionReturnTypeExtension
 {
     public function isFunctionSupported(FunctionReflection $functionReflection): bool
     {
-        return $functionReflection->getName() === 'Unitary\convert';
+        return in_array($functionReflection->getName(), ['Unitary\convert', 'Unitary\quantity', 'Unitary\try_convert'], true);
     }
 
     public function getTypeFromFunctionCall(FunctionReflection $functionReflection, FuncCall $functionCall, Scope $scope): ?Type
     {
-        return ConversionCall::analyse('convert', $functionCall->getArgs(), $scope)[0];
+        return match ($functionReflection->getName()) {
+            'Unitary\quantity' => ConversionCall::analyse('quantity', $functionCall->getArgs(), $scope)[0],
+            'Unitary\try_convert' => ConversionCall::tryConvert($functionCall->getArgs(), $scope),
+            default => ConversionCall::analyse('convert', $functionCall->getArgs(), $scope)[0],
+        };
     }
 }

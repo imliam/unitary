@@ -209,6 +209,93 @@ final readonly class Coordinate implements JsonSerializable, Stringable
         return new Quantity(self::floatPrecision($degrees), Angle::Degree, significantFigures: 15);
     }
 
+    /**
+     * The final bearing of the geodesic: the direction you're facing on arrival at the
+     * other coordinate, in degrees clockwise from true north (0 for the same point).
+     *
+     * @return \Unitary\Quantity<\Unitary\Unit>
+     */
+    public function finalBearingTo(self $other): Quantity
+    {
+        $geodesic = Geodesic::inverse($this->latitude, $this->longitude, $other->latitude, $other->longitude);
+        $degrees = $geodesic['distance'] === 0.0 ? 0.0 : $geodesic['finalBearing'];
+
+        return new Quantity(self::floatPrecision($degrees), Angle::Degree, significantFigures: 15);
+    }
+
+    /**
+     * The point reached by travelling $distance from here, setting off at $bearing
+     * degrees clockwise from true north. A negative distance travels backwards.
+     *
+     * @param  \Unitary\Quantity<\Unitary\Unit>|string  $distance  a length, e.g. "10 km"
+     *
+     * @throws ParseException if $distance can't be read
+     * @throws \Unitary\Exceptions\IncompatibleUnitsException if $distance isn't a length
+     */
+    public function destination(float $bearing, Quantity|string $distance, DistanceMethod $method = DistanceMethod::Vincenty): self
+    {
+        if (! is_finite($bearing)) {
+            throw new InvalidArgumentException('The bearing must be a finite number of degrees.');
+        }
+
+        return $this->travel($bearing, self::meters($distance), $method);
+    }
+
+    /**
+     * The point halfway along the geodesic (or great circle) to another coordinate.
+     */
+    public function midpointTo(self $other, DistanceMethod $method = DistanceMethod::Vincenty): self
+    {
+        if ($method === DistanceMethod::Vincenty) {
+            $geodesic = Geodesic::inverse($this->latitude, $this->longitude, $other->latitude, $other->longitude);
+
+            return $this->travel($geodesic['bearing'], $geodesic['distance'] / 2, $method);
+        }
+
+        $bearing = Sphere::bearing($this->latitude, $this->longitude, $other->latitude, $other->longitude);
+        $meters = Sphere::haversine($this->latitude, $this->longitude, $other->latitude, $other->longitude);
+
+        return $this->travel($bearing, $meters / 2, $method);
+    }
+
+    /**
+     * The smallest latitude and longitude box enclosing every point within $radius of
+     * here, measured along the WGS84 geodesic. If the circle reaches a pole, the box
+     * runs to that pole and spans every longitude.
+     *
+     * @param  \Unitary\Quantity<\Unitary\Unit>|string  $radius  a length, e.g. "10 km"
+     *
+     * @throws InvalidArgumentException for a negative radius
+     * @throws ParseException if $radius can't be read
+     * @throws \Unitary\Exceptions\IncompatibleUnitsException if $radius isn't a length
+     */
+    public function boundingBox(Quantity|string $radius): BoundingBox
+    {
+        $meters = self::meters($radius);
+
+        if ($meters < 0) {
+            throw new InvalidArgumentException('A bounding box needs a radius of zero or more.');
+        }
+
+        $toNorthPole = Geodesic::inverse($this->latitude, $this->longitude, 90, $this->longitude)['distance'];
+        $toSouthPole = Geodesic::inverse($this->latitude, $this->longitude, -90, $this->longitude)['distance'];
+        $north = $meters >= $toNorthPole ? 90.0 : Geodesic::direct($this->latitude, $this->longitude, 0, $meters)['latitude'];
+        $south = $meters >= $toSouthPole ? -90.0 : Geodesic::direct($this->latitude, $this->longitude, 180, $meters)['latitude'];
+
+        if ($north === 90.0 || $south === -90.0) {
+            return new BoundingBox(self::floatPrecision($south), -180.0, self::floatPrecision($north), 180.0);
+        }
+
+        $spread = $this->longitudeSpread($meters);
+
+        return new BoundingBox(
+            self::floatPrecision($south),
+            self::floatPrecision(self::wrapLongitude($this->longitude - $spread)),
+            self::floatPrecision($north),
+            self::floatPrecision(self::wrapLongitude($this->longitude + $spread)),
+        );
+    }
+
     public function toString(): string
     {
         return $this->to($this->format);
@@ -233,6 +320,74 @@ final readonly class Coordinate implements JsonSerializable, Stringable
     private function utm(): array
     {
         return Utm::fromLatLng($this->latitude, $this->longitude);
+    }
+
+    private function travel(float $bearing, float $meters, DistanceMethod $method): self
+    {
+        $point = $method === DistanceMethod::Vincenty
+            ? Geodesic::direct($this->latitude, $this->longitude, $bearing, $meters)
+            : Sphere::destination($this->latitude, $this->longitude, $bearing, $meters);
+
+        return new self(self::floatPrecision($point['latitude']), self::floatPrecision($point['longitude']), $this->format);
+    }
+
+    /**
+     * How far east (and, by symmetry, west) a geodesic circle that doesn't reach a pole
+     * extends, in degrees. The easternmost point isn't due east, so search the azimuths
+     * for it; longitude rises then falls between due north and due south.
+     */
+    private function longitudeSpread(float $meters): float
+    {
+        if ($meters === 0.0) {
+            return 0.0;
+        }
+
+        $east = fn (float $azimuth): float => fmod(Geodesic::direct($this->latitude, $this->longitude, $azimuth, $meters)['longitude'] - $this->longitude + 540, 360) - 180;
+        $ratio = (sqrt(5) - 1) / 2;
+        $low = 0.0;
+        $high = 180.0;
+        $a = $high - $ratio * ($high - $low);
+        $b = $low + $ratio * ($high - $low);
+        $fa = $east($a);
+        $fb = $east($b);
+
+        while ($high - $low > 1e-9) {
+            if ($fa < $fb) {
+                $low = $a;
+                $a = $b;
+                $fa = $fb;
+                $b = $low + $ratio * ($high - $low);
+                $fb = $east($b);
+            } else {
+                $high = $b;
+                $b = $a;
+                $fb = $fa;
+                $a = $high - $ratio * ($high - $low);
+                $fa = $east($a);
+            }
+        }
+
+        return max($fa, $fb);
+    }
+
+    private static function wrapLongitude(float $longitude): float
+    {
+        return $longitude > 180 ? $longitude - 360 : ($longitude < -180 ? $longitude + 360 : $longitude);
+    }
+
+    /**
+     * @param  \Unitary\Quantity<\Unitary\Unit>|string  $distance
+     */
+    private static function meters(Quantity|string $distance): float
+    {
+        $distance = is_string($distance) ? Quantity::parse($distance) : $distance;
+        $meters = $distance->to(Length::Meter)->toFloat();
+
+        if (! is_finite($meters)) {
+            throw new InvalidArgumentException('The distance must be finite.');
+        }
+
+        return $meters;
     }
 
     /**

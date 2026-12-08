@@ -27,3 +27,33 @@ if (! function_exists('Unitary\convert')) {
         return Unitary::convert($value, $unit);
     }
 }
+
+if (! function_exists('Unitary\quantity')) {
+    /**
+     * quantity(5, 'kg'), quantity('5 ft 11 in'), quantity(3, Length::Meter)
+     *
+     * @see Unitary::quantity()
+     *
+     * @return Quantity<Unit>
+     */
+    function quantity(BigNumber|int|float|string $value, Unit|string|null $unit = null): Quantity
+    {
+        return Unitary::quantity($value, $unit);
+    }
+}
+
+if (! function_exists('Unitary\try_convert')) {
+    /**
+     * Like convert(), but returns null instead of throwing: try_convert('5 florbs') is null.
+     *
+     * @see Unitary::tryConvert()
+     *
+     * @return Quantity<Unit>|Color|ZonedTime|Coordinate|Scale|null
+     */
+    function try_convert(
+        BigNumber|int|float|string|DateTimeInterface $value,
+        Unit|DateTimeZone|string|null $unit = null,
+    ): Quantity|Color|ZonedTime|Coordinate|Scale|null {
+        return Unitary::tryConvert($value, $unit);
+    }
+}

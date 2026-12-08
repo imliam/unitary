@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Unitary\Exceptions\ParseException;
+use Unitary\Time\Disambiguation;
 use Unitary\Time\ZonedTime;
 
 it('creates from a string and zone', function () {
@@ -92,6 +93,65 @@ it('picks the earlier of two repeated wall-clock times', function (string $input
     ['2026-10-25 1:30am London', '2026-10-25T01:30:00+01:00[Europe/London]'],
     ['2026-04-05 2:30am Sydney', '2026-04-05T02:30:00+11:00[Australia/Sydney]'],
 ]);
+
+it('resolves skipped wall-clock times when asked to', function (string $input, Disambiguation $skipped, string $expected) {
+    expect(ZonedTime::parse($input, skipped: $skipped)->toString())->toBe($expected)
+        ->and(ZonedTime::tryParse($input, skipped: $skipped)?->toString())->toBe($expected);
+})->with([
+    // Earlier reads the time with the offset from after the change, Later with the one from before.
+    ['2026-03-08 2:30am New York', Disambiguation::Earlier, '2026-03-08T01:30:00-05:00[America/New_York]'],
+    ['2026-03-08 2:30am New York', Disambiguation::Later, '2026-03-08T03:30:00-04:00[America/New_York]'],
+    ['2026-03-08 2:00am New York', Disambiguation::Later, '2026-03-08T03:00:00-04:00[America/New_York]'],
+    ['2026-03-29 1:30am London', Disambiguation::Earlier, '2026-03-29T00:30:00+00:00[Europe/London]'],
+    // Lord Howe Island moves its clocks by half an hour, from 02:00 to 02:30.
+    ['2026-10-04 2:15am Australia/Lord_Howe', Disambiguation::Earlier, '2026-10-04T01:45:00+10:30[Australia/Lord_Howe]'],
+    ['2026-10-04 2:15am Australia/Lord_Howe', Disambiguation::Later, '2026-10-04T02:45:00+11:00[Australia/Lord_Howe]'],
+    // Samoa skipped 30 December 2011 entirely, moving from -10:00 to +14:00.
+    ['2011-12-30 10:00 Pacific/Apia', Disambiguation::Earlier, '2011-12-29T10:00:00-10:00[Pacific/Apia]'],
+    ['2011-12-30 10:00 Pacific/Apia', Disambiguation::Later, '2011-12-31T10:00:00+14:00[Pacific/Apia]'],
+]);
+
+it('still rejects a skipped day by default', function () {
+    ZonedTime::parse('2011-12-30 10:00 Pacific/Apia');
+})->throws(ParseException::class, "10:00 doesn't exist in Pacific/Apia on 2011-12-30");
+
+it('resolves repeated wall-clock times when asked to', function (string $input, Disambiguation $repeated, string $expected) {
+    expect(ZonedTime::parse($input, repeated: $repeated)->toString())->toBe($expected);
+})->with([
+    ['2026-11-01 1:30am New York', Disambiguation::Earlier, '2026-11-01T01:30:00-04:00[America/New_York]'],
+    ['2026-11-01 1:30am New York', Disambiguation::Later, '2026-11-01T01:30:00-05:00[America/New_York]'],
+    ['2026-11-01 1:00am New York', Disambiguation::Later, '2026-11-01T01:00:00-05:00[America/New_York]'],
+    ['2026-10-25 1:30am London', Disambiguation::Later, '2026-10-25T01:30:00+00:00[Europe/London]'],
+    ['2026-04-05 2:30am Sydney', Disambiguation::Later, '2026-04-05T02:30:00+10:00[Australia/Sydney]'],
+    ['2026-04-05 1:45am Australia/Lord_Howe', Disambiguation::Later, '2026-04-05T01:45:00+10:30[Australia/Lord_Howe]'],
+]);
+
+it('keeps the fraction of a second when moving a repeated time', function () {
+    expect(ZonedTime::parse('2026-11-01 01:30:15.25 New York', repeated: Disambiguation::Later)->format('H:i:s.u P'))
+        ->toBe('01:30:15.250000 -05:00');
+});
+
+it('rejects repeated wall-clock times when asked to', function () {
+    expect(ZonedTime::tryParse('2026-11-01 1:30am New York', repeated: Disambiguation::Reject))->toBeNull()
+        ->and(fn () => ZonedTime::of('2026-11-01 01:30', 'America/New_York', repeated: Disambiguation::Reject))
+        ->toThrow(ParseException::class, '01:30 happens twice in America/New_York on 2026-11-01, because the clocks go back then')
+        ->and(ZonedTime::parse('2026-11-01 2:00am New York', repeated: Disambiguation::Reject)->toString())
+        ->toBe('2026-11-01T02:00:00-05:00[America/New_York]')
+        ->and(ZonedTime::parse('2026-11-01 00:59 New York', repeated: Disambiguation::Reject)->toString())
+        ->toBe('2026-11-01T00:59:00-04:00[America/New_York]');
+});
+
+it('passes the policy through of() with a zone', function () {
+    expect(ZonedTime::of('2026-03-08 02:30', 'America/New_York', skipped: Disambiguation::Later)->format('H:i T'))->toBe('03:30 EDT')
+        ->and(ZonedTime::of('2026-11-01 01:30', 'America/New_York', repeated: Disambiguation::Later)->format('H:i T'))->toBe('01:30 EST')
+        ->and(ZonedTime::of('2026-11-01 01:30 New York', repeated: Disambiguation::Later)->format('H:i T'))->toBe('01:30 EST');
+});
+
+it('ignores the policy for times with their own offset and for ordinary times', function () {
+    expect(ZonedTime::parse('2026-11-01 01:30 EDT', repeated: Disambiguation::Reject)->offset())->toBe('-04:00')
+        ->and(ZonedTime::parse('2026-07-01 10:00 New York', skipped: Disambiguation::Earlier, repeated: Disambiguation::Later)->offset())->toBe('-04:00')
+        ->and(ZonedTime::parse('2026-03-08 10:00 UTC+2', repeated: Disambiguation::Reject)->offset())->toBe('+02:00');
+});
 
 it('does not let PHP read word-like abbreviations in lower case', function () {
     expect(ZonedTime::tryParse('2026-10-01 10:00 cat'))->toBeNull()

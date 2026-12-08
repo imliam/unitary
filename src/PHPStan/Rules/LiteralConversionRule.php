@@ -22,7 +22,7 @@ use Unitary\Unitary;
 
 /**
  * Reports literal conversions that would fail at runtime:
- * convert('5 florbs'), Quantity::of(5, 'blorps'), convert('5 kg to m'),
+ * convert('5 florbs'), Quantity::of(5, 'blorps'), quantity(5, 'florbs'), convert('5 kg to m'),
  * Unitary::unit('florbs'), convert(1e400, 'kg').
  *
  * @implements Rule<CallLike>
@@ -61,9 +61,12 @@ final class LiteralConversionRule implements Rule
 
     private function operation(Node $node, Scope $scope): ?string
     {
-        if ($node instanceof FuncCall && $node->name instanceof Name
-            && $this->reflectionProvider->resolveFunctionName($node->name, $scope) === 'Unitary\convert') {
-            return 'convert';
+        if ($node instanceof FuncCall && $node->name instanceof Name) {
+            return match ($this->reflectionProvider->resolveFunctionName($node->name, $scope)) {
+                'Unitary\convert' => 'convert',
+                'Unitary\quantity' => 'quantity',
+                default => null,
+            };
         }
 
         if ($node instanceof StaticCall && $node->class instanceof Name && $node->name instanceof Node\Identifier) {

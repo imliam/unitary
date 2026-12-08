@@ -41,10 +41,17 @@ final readonly class ZonedTime implements JsonSerializable, Stringable
      * Strings are read as wall-clock time in $zone (unless they carry their own offset).
      * DateTime objects keep their instant and are moved into $zone.
      *
+     * $skipped and $repeated choose the instant for wall-clock times the clocks skip
+     * when they go forward, or repeat when they go back.
+     *
      * @throws ParseException
      */
-    public static function of(DateTimeInterface|string $time, DateTimeZone|string|null $zone = null): self
-    {
+    public static function of(
+        DateTimeInterface|string $time,
+        DateTimeZone|string|null $zone = null,
+        Disambiguation $skipped = Disambiguation::Reject,
+        Disambiguation $repeated = Disambiguation::Earlier,
+    ): self {
         $zone = $zone === null ? null : Timezone::resolve($zone);
 
         if ($time instanceof DateTimeInterface) {
@@ -54,36 +61,49 @@ final readonly class ZonedTime implements JsonSerializable, Stringable
         }
 
         if ($zone === null) {
-            return self::parse($time);
+            return self::parse($time, $skipped, $repeated);
         }
 
-        return self::create($time, $zone) ?? throw ParseException::cannotParse($time, 'time');
+        return self::create($time, $zone, $skipped, $repeated) ?? throw ParseException::cannotParse($time, 'time');
     }
 
     /**
      * Parses freeform input such as "10am EST", "2026-10-01 10:00 Europe/London",
      * "tomorrow 9am New York", "14:00 UTC+2" or just "Tokyo" (now, in Tokyo).
      *
+     * $skipped and $repeated choose the instant for wall-clock times the clocks skip
+     * when they go forward, or repeat when they go back.
+     *
      * @throws ParseException
      */
-    public static function parse(string $input): self
-    {
-        return self::read($input) ?? throw ParseException::cannotParse($input, 'time');
+    public static function parse(
+        string $input,
+        Disambiguation $skipped = Disambiguation::Reject,
+        Disambiguation $repeated = Disambiguation::Earlier,
+    ): self {
+        return self::read($input, $skipped, $repeated) ?? throw ParseException::cannotParse($input, 'time');
     }
 
-    public static function tryParse(string $input): ?self
-    {
+    /**
+     * Like parse(), but null instead of an exception, including for wall-clock times
+     * that $skipped or $repeated rejects.
+     */
+    public static function tryParse(
+        string $input,
+        Disambiguation $skipped = Disambiguation::Reject,
+        Disambiguation $repeated = Disambiguation::Earlier,
+    ): ?self {
         try {
-            return self::read($input);
+            return self::read($input, $skipped, $repeated);
         } catch (ParseException) {
             return null;
         }
     }
 
     /**
-     * @throws ParseException for a wall-clock time that doesn't exist in its zone
+     * @throws ParseException for a skipped or repeated wall-clock time the policy rejects
      */
-    private static function read(string $input): ?self
+    private static function read(string $input, Disambiguation $skipped, Disambiguation $repeated): ?self
     {
         $input = trim($input);
 
@@ -115,7 +135,7 @@ final readonly class ZonedTime implements JsonSerializable, Stringable
                 }
 
                 $timeText = (string) preg_replace('/^(?:in|at)\s+|\s+(?:in|at)$/i', '', $timeText);
-                $time = self::create($timeText, $zone);
+                $time = self::create($timeText, $zone, $skipped, $repeated);
 
                 if ($time !== null) {
                     return $time;
@@ -123,7 +143,7 @@ final readonly class ZonedTime implements JsonSerializable, Stringable
             }
         }
 
-        $time = self::create($input, new DateTimeZone(date_default_timezone_get()), moveToZone: false);
+        $time = self::create($input, new DateTimeZone(date_default_timezone_get()), $skipped, $repeated, moveToZone: false);
 
         // PHP reads abbreviations itself, including words like "cat" that Timezone only
         // accepts in upper case; don't let them in through the back door.
@@ -211,13 +231,19 @@ final readonly class ZonedTime implements JsonSerializable, Stringable
      * Reads $time as wall-clock time in $zone. If $time carries its own offset, the result
      * is moved into $zone when $moveToZone is set, otherwise it keeps that offset.
      *
-     * A time skipped by a DST change ("2:30am" when clocks go from 2am to 3am) is rejected,
-     * and a repeated one ("1:30am" when clocks go from 2am back to 1am) is the earlier.
+     * A time skipped by a DST change ("2:30am" when clocks go from 2am to 3am), or
+     * repeated by one ("1:30am" when clocks go from 2am back to 1am), is resolved by
+     * $skipped or $repeated.
      *
-     * @throws ParseException for a skipped time
+     * @throws ParseException for a skipped or repeated time the policy rejects
      */
-    private static function create(string $time, DateTimeZone $zone, bool $moveToZone = true): ?self
-    {
+    private static function create(
+        string $time,
+        DateTimeZone $zone,
+        Disambiguation $skipped,
+        Disambiguation $repeated,
+        bool $moveToZone = true,
+    ): ?self {
         if (preg_match(self::TIME_LIKE, $time) !== 1) {
             return null;
         }
@@ -239,17 +265,13 @@ final readonly class ZonedTime implements JsonSerializable, Stringable
         $minute = $parsed['minute'];
 
         if (($parsed['zone_type'] ?? null) === null && is_int($hour) && is_int($minute) && self::keepsTimeOfDay($parsed)) {
-            if ((int) $dateTime->format('G') !== $hour || (int) $dateTime->format('i') !== $minute) {
-                throw ParseException::cannotParse($time, 'time', sprintf(
-                    '%02d:%02d doesn\'t exist in %s on %s, because the clocks go forward then',
-                    $hour,
-                    $minute,
-                    $zone->getName(),
-                    $dateTime->format('Y-m-d'),
-                ));
-            }
-
-            $dateTime = self::earliest($dateTime);
+            $second = is_int($parsed['second']) ? $parsed['second'] : 0;
+            // PHP moves a skipped time forward, which can change the date when a whole day is
+            // skipped, so prefer the date as written.
+            $date = is_int($parsed['year']) && is_int($parsed['month']) && is_int($parsed['day']) && ! is_array($parsed['relative'] ?? null)
+                ? sprintf('%04d-%02d-%02d', $parsed['year'], $parsed['month'], $parsed['day'])
+                : $dateTime->format('Y-m-d');
+            $dateTime = self::disambiguate($dateTime, $date, $hour, $minute, $second, $skipped, $repeated, $time);
         }
 
         return new self($moveToZone ? $dateTime->setTimezone($zone) : $dateTime);
@@ -266,31 +288,66 @@ final readonly class ZonedTime implements JsonSerializable, Stringable
     }
 
     /**
-     * The first instant with the same wall-clock time, for times repeated when the
-     * clocks go back.
+     * Picks the instant for the wall-clock time $hour:$minute:$second on $date,
+     * when a clock change around then skips or repeats it.
+     *
+     * A change from offset p to n at instant T skips (n > p) or repeats (n < p) the wall
+     * clock times from T + min(p, n) up to T + max(p, n). For such a time w, reading it
+     * with each offset gives the two candidate instants w - max(p, n) and w - min(p, n).
+     *
+     * @throws ParseException
      */
-    private static function earliest(DateTimeImmutable $dateTime): DateTimeImmutable
-    {
+    private static function disambiguate(
+        DateTimeImmutable $dateTime,
+        string $date,
+        int $hour,
+        int $minute,
+        int $second,
+        Disambiguation $skipped,
+        Disambiguation $repeated,
+        string $input,
+    ): DateTimeImmutable {
         $zone = $dateTime->getTimezone();
-        $timestamp = $dateTime->getTimestamp();
+        $wallClock = (new DateTimeImmutable(sprintf('%s %02d:%02d:%02d', $date, $hour, $minute, $second), new DateTimeZone('UTC')))->getTimestamp();
         // Fixed-offset zones have no transitions (PHP returns false, though its stubs say otherwise).
-        $transitions = $zone->getTransitions($timestamp - 2 * 86400, $timestamp + 2 * 86400) ?: [];
+        $transitions = $zone->getTransitions($wallClock - 2 * 86400, $wallClock + 2 * 86400) ?: [];
 
-        if (count($transitions) < 2) {
-            return $dateTime;
-        }
+        for ($i = 1; $i < count($transitions); $i++) {
+            $before = (int) $transitions[$i - 1]['offset'];
+            $after = (int) $transitions[$i]['offset'];
+            $earlier = $wallClock - max($before, $after);
+            $later = $wallClock - min($before, $after);
+            $at = (int) $transitions[$i]['ts'];
 
-        $wallClock = (new DateTimeImmutable($dateTime->format('Y-m-d H:i:s'), new DateTimeZone('UTC')))->getTimestamp();
-        $earliest = $timestamp;
-
-        foreach (array_unique(array_column($transitions, 'offset')) as $offset) {
-            $candidate = $wallClock - (int) $offset;
-
-            if ($candidate < $earliest && $zone->getOffset(new DateTimeImmutable('@'.$candidate)) === (int) $offset) {
-                $earliest = $candidate;
+            if ($before === $after || $at <= $earlier || $at > $later) {
+                continue;
             }
+
+            $goesForward = $after > $before;
+
+            $instant = match ($goesForward ? $skipped : $repeated) {
+                Disambiguation::Earlier => $earlier,
+                Disambiguation::Later => $later,
+                Disambiguation::Reject => throw ParseException::cannotParse($input, 'time', sprintf(
+                    $goesForward
+                        ? '%02d:%02d doesn\'t exist in %s on %s, because the clocks go forward then'
+                        : '%02d:%02d happens twice in %s on %s, because the clocks go back then',
+                    $hour,
+                    $minute,
+                    $zone->getName(),
+                    $date,
+                )),
+            };
+
+            if ($instant === $dateTime->getTimestamp()) {
+                return $dateTime;
+            }
+
+            $moved = DateTimeImmutable::createFromFormat('U.u', sprintf('%d.%s', $instant, $dateTime->format('u')));
+
+            return $moved === false ? $dateTime->setTimestamp($instant) : $moved->setTimezone($zone);
         }
 
-        return $earliest === $timestamp ? $dateTime : $dateTime->setTimestamp($earliest);
+        return $dateTime;
     }
 }

@@ -134,6 +134,17 @@ final class UnitRegistry
     }
 
     /**
+     * Forgets the shared registry, so the next default() builds a fresh one.
+     * Use Unitary::reset(), which also resets the default converter.
+     *
+     * @internal
+     */
+    public static function resetDefault(): void
+    {
+        self::$default = null;
+    }
+
+    /**
      * Registers additional units (for example your own enum cases). Later
      * registrations have lower priority for ambiguous text.
      */

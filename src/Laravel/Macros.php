@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Unitary\Laravel;
 
 use Brick\Math\BigNumber;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Database\Schema\ColumnDefinition;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Unitary\Dimension;
@@ -24,6 +26,18 @@ final class Macros
     {
         Request::macro('quantity', function (string $key, Quantity|string|null $default = null, ?Dimension $dimension = null, Unit|string|null $unit = null): ?Quantity {
             return Macros::requestQuantity($this, $key, $default, $dimension, $unit);
+        });
+
+        // $table->quantity('weight') or $table->quantity('height', withUnit: true): columns wide
+        // enough to hold Unitary's values without the database rounding them.
+        Blueprint::macro('quantity', function (string $column, bool $withUnit = false, bool $nullable = false): ColumnDefinition {
+            /** @var Blueprint $this */
+            return Macros::quantityColumns($this, $column, $withUnit, $nullable);
+        });
+
+        Blueprint::macro('dropQuantity', function (string $column, bool $withUnit = false): void {
+            /** @var Blueprint $this */
+            $this->dropColumn($withUnit ? [$column.'_value', $column.'_unit'] : [$column]);
         });
 
         Collection::macro('sumQuantities', function (callable|string|null $using = null, Unit|string|null $unit = null): ?Quantity {
@@ -88,16 +102,35 @@ final class Macros
             ->map(fn (mixed $item) => $item instanceof Quantity ? $item : $converter->parseQuantity(is_string($item) ? $item : get_debug_type($item)))
             ->values();
 
-        $total = $unit !== null ? $converter->quantity(0, $unit) : $quantities->first();
-
-        if ($total === null) {
-            return null;
+        if ($quantities->isEmpty()) {
+            return $unit !== null ? $converter->quantity(0, $unit) : null;
         }
 
-        foreach ($unit !== null ? $quantities : $quantities->slice(1) as $quantity) {
-            $total = $total->plus($quantity);
+        $total = Quantity::sum($quantities);
+
+        return $unit !== null ? $total->to($unit) : $total;
+    }
+
+    /** Decimal places Unitary writes (see Casts\Decimal), and the widest precision common databases allow. */
+    public const COLUMN_PRECISION = 38;
+
+    public const COLUMN_SCALE = 20;
+
+    /** Room for compound symbols like "kg⋅m/s²" or "USD/h". */
+    public const UNIT_COLUMN_LENGTH = 64;
+
+    /**
+     * The columns AsQuantity::of() (one value column) or AsQuantity::withUnit()
+     * ({column}_value and {column}_unit) store a quantity in.
+     */
+    public static function quantityColumns(Blueprint $table, string $column, bool $withUnit, bool $nullable): ColumnDefinition
+    {
+        $value = $table->decimal($withUnit ? $column.'_value' : $column, self::COLUMN_PRECISION, self::COLUMN_SCALE)->nullable($nullable);
+
+        if (! $withUnit) {
+            return $value;
         }
 
-        return $total;
+        return $table->string($column.'_unit', self::UNIT_COLUMN_LENGTH)->nullable($nullable);
     }
 }

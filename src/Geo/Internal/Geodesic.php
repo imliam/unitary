@@ -5,13 +5,15 @@ declare(strict_types=1);
 namespace Unitary\Geo\Internal;
 
 /**
- * The inverse geodesic problem on the WGS84 ellipsoid, after C. F. F. Karney (2013),
- * "Algorithms for geodesics", J. Geodesy 87, 43–55 (doi:10.1007/s00190-012-0578-z).
+ * The direct and inverse geodesic problems on the WGS84 ellipsoid, after C. F. F.
+ * Karney (2013), "Algorithms for geodesics", J. Geodesy 87, 43–55
+ * (doi:10.1007/s00190-012-0578-z).
  *
- * A transcription of Geodesic._GenInverse from GeographicLib 2.1 (MIT licence,
- * https://geographiclib.sourceforge.io/), trimmed to the distance and azimuth
- * outputs. Unlike Vincenty's iteration, it converges for every pair of points,
- * including antipodal and nearly antipodal ones, and is accurate to about 15 nm.
+ * A transcription of Geodesic._GenInverse and GeodesicLine._GenPosition from
+ * GeographicLib 2.1 (MIT licence, https://geographiclib.sourceforge.io/), trimmed
+ * to the position, distance and azimuth outputs. Unlike Vincenty's iteration, the
+ * inverse converges for every pair of points, including antipodal and nearly
+ * antipodal ones, and both are accurate to about 15 nm.
  *
  * @internal
  */
@@ -80,18 +82,96 @@ final class Geodesic
     }
 
     /**
-     * @return array{distance: float, bearing: float} meters, and the initial azimuth in degrees clockwise from north [0, 360)
+     * @return array{distance: float, bearing: float, finalBearing: float} meters, and the azimuths at
+     *                                                                     each end in degrees clockwise from north [0, 360)
      */
     public static function inverse(float $lat1, float $lng1, float $lat2, float $lng2): array
     {
-        [$s12, $salp1, $calp1] = self::wgs84()->genInverse($lat1, $lng1, $lat2, $lng2);
-        $azimuth = self::atan2d($salp1, $calp1);
+        [$s12, $salp1, $calp1, $salp2, $calp2] = self::wgs84()->genInverse($lat1, $lng1, $lat2, $lng2);
 
-        return ['distance' => $s12, 'bearing' => $azimuth < 0 ? $azimuth + 360 : $azimuth + 0.0];
+        return [
+            'distance' => $s12,
+            'bearing' => self::bearing(self::atan2d($salp1, $calp1)),
+            'finalBearing' => self::bearing(self::atan2d($salp2, $calp2)),
+        ];
     }
 
     /**
-     * @return array{float, float, float} s12, sin(alp1), cos(alp1)
+     * The point $distance meters along the geodesic leaving ($lat1, $lng1) at $azimuth
+     * degrees clockwise from north.
+     *
+     * @return array{latitude: float, longitude: float} degrees, the longitude in [-180, 180]
+     */
+    public static function direct(float $lat1, float $lng1, float $azimuth, float $distance): array
+    {
+        return self::wgs84()->genDirect($lat1, $lng1, $azimuth, $distance);
+    }
+
+    /**
+     * GeodesicLine.__init__ followed by _GenPosition for a distance (not an arc length).
+     * WGS84's flattening is below 0.01, so the extra Newton step GeographicLib takes
+     * for flatter ellipsoids isn't needed.
+     *
+     * @return array{latitude: float, longitude: float}
+     */
+    private function genDirect(float $lat1, float $lon1, float $azi1, float $s12): array
+    {
+        [$salp1, $calp1] = self::sincosd(self::angRound($azi1));
+
+        [$sbet1, $cbet1] = self::sincosd(self::angRound($lat1));
+        [$sbet1, $cbet1] = self::norm($sbet1 * $this->f1, $cbet1);
+        $cbet1 = max(self::TINY, $cbet1);
+
+        $salp0 = $salp1 * $cbet1;
+        $calp0 = hypot($calp1, $salp1 * $sbet1);
+
+        $somg1 = $salp0 * $sbet1;
+        $csig1 = $comg1 = $sbet1 !== 0.0 || $calp1 !== 0.0 ? $cbet1 * $calp1 : 1.0;
+        [$ssig1, $csig1] = self::norm($sbet1, $csig1);
+
+        $k2 = $calp0 ** 2 * $this->ep2;
+        $eps = $k2 / (2 * (1 + sqrt(1 + $k2)) + $k2);
+
+        $a1m1 = self::a1m1f($eps);
+        $c1a = self::c1f($eps);
+        $b11 = self::sinCosSeries(true, $ssig1, $csig1, $c1a);
+        $stau1 = $ssig1 * cos($b11) + $csig1 * sin($b11);
+        $ctau1 = $csig1 * cos($b11) - $ssig1 * sin($b11);
+
+        $c1pa = self::c1pf($eps);
+        $c3a = $this->c3f($eps);
+        $a3c = -$this->f * $salp0 * $this->a3f($eps);
+        $b31 = self::sinCosSeries(true, $ssig1, $csig1, $c3a);
+
+        $tau12 = $s12 / ($this->b * (1 + $a1m1));
+        $s = sin($tau12);
+        $c = cos($tau12);
+        $b12 = -self::sinCosSeries(true, $stau1 * $c + $ctau1 * $s, $ctau1 * $c - $stau1 * $s, $c1pa);
+        $sig12 = $tau12 - ($b12 - $b11);
+        $ssig12 = sin($sig12);
+        $csig12 = cos($sig12);
+
+        $ssig2 = $ssig1 * $csig12 + $csig1 * $ssig12;
+        $csig2 = $csig1 * $csig12 - $ssig1 * $ssig12;
+
+        $sbet2 = $calp0 * $ssig2;
+        $cbet2 = hypot($salp0, $calp0 * $csig2);
+
+        if ($cbet2 === 0.0) {
+            $cbet2 = $csig2 = self::TINY;
+        }
+
+        $somg2 = $salp0 * $ssig2;
+        $comg2 = $csig2;
+        $omg12 = atan2($somg2 * $comg1 - $comg2 * $somg1, $comg2 * $comg1 + $somg2 * $somg1);
+        $lam12 = $omg12 + $a3c * ($sig12 + (self::sinCosSeries(true, $ssig2, $csig2, $c3a) - $b31));
+        $lon2 = self::angNormalize(self::angNormalize($lon1) + self::angNormalize(rad2deg($lam12)));
+
+        return ['latitude' => self::atan2d($sbet2, $this->f1 * $cbet2), 'longitude' => $lon2];
+    }
+
+    /**
+     * @return array{float, float, float, float, float} s12, sin(alp1), cos(alp1), sin(alp2), cos(alp2)
      */
     private function genInverse(float $lat1, float $lon1, float $lat2, float $lon2): array
     {
@@ -237,7 +317,13 @@ final class Geodesic
             [$calp1, $calp2] = [$calp2, $calp1];
         }
 
-        return [0.0 + $s12x, $salp1 * $swapp * $lonsign, $calp1 * $swapp * $latsign];
+        return [
+            0.0 + $s12x,
+            $salp1 * $swapp * $lonsign,
+            $calp1 * $swapp * $latsign,
+            $salp2 * $swapp * $lonsign,
+            $calp2 * $swapp * $latsign,
+        ];
     }
 
     /**
@@ -471,6 +557,14 @@ final class Geodesic
     /**
      * @return array<int, float>
      */
+    private static function c1pf(float $eps): array
+    {
+        return self::series($eps, [205, -432, 768, 1536, 4005, -4736, 3840, 12288, -225, 116, 384, -7173, 2695, 7680, 3467, 7680, 38081, 61440]);
+    }
+
+    /**
+     * @return array<int, float>
+     */
     private static function c2f(float $eps): array
     {
         return self::series($eps, [1, 2, 16, 32, 35, 64, 384, 2048, 15, 80, 768, 7, 35, 512, 63, 1280, 77, 2048]);
@@ -498,7 +592,7 @@ final class Geodesic
     }
 
     /**
-     * Clenshaw summation of a sine series (the only kind the inverse needs).
+     * Clenshaw summation of a sine series (the only kind the direct and inverse need).
      *
      * @param  array<int, float>  $c
      */
@@ -635,6 +729,19 @@ final class Geodesic
         }
 
         return $r;
+    }
+
+    private static function bearing(float $degrees): float
+    {
+        return $degrees < 0 ? $degrees + 360 : $degrees + 0.0;
+    }
+
+    /** x reduced to [-180, 180]. */
+    private static function angNormalize(float $x): float
+    {
+        $y = self::remainder($x, 360);
+
+        return abs($y) === 180.0 ? self::copysign(180.0, $x) : $y;
     }
 
     private static function angRound(float $x): float

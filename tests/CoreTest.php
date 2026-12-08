@@ -79,3 +79,50 @@ it('registers custom units on the default converter', function () {
         Unitary::setConverter(null);
     }
 });
+
+it('registers units through Unitary::register and forgets them on reset', function () {
+    Unitary::reset();
+
+    try {
+        Unitary::register(...AncientLength::cases());
+
+        expect(convert('3 cubits to m')->toString())->toBe('1.3716 m')
+            ->and(UnitRegistry::default()->tryResolve('cubit'))->toBe(AncientLength::Cubit);
+    } finally {
+        Unitary::reset();
+    }
+
+    expect(Unitary::understands('3 cubits'))->toBeFalse()
+        ->and(UnitRegistry::default()->tryResolve('cubit'))->toBeNull()
+        ->and(Unitary::converter()->units())->toBe(UnitRegistry::default());
+});
+
+it('forgets the exchange rate provider on reset', function () {
+    Unitary::useExchangeRates(new \Unitary\Currency\Providers\FixedExchangeRates('USD', ['GBP' => '0.8']));
+    Unitary::reset();
+
+    expect(Unitary::converter()->exchangeRates())->toBeNull();
+});
+
+it('has quantity and try_convert functions', function () {
+    expect(\Unitary\quantity(5, 'kg')->toString())->toBe('5 kg')
+        ->and(\Unitary\quantity('5 ft 11 in')->toString())->toBe('71 in')
+        ->and(\Unitary\try_convert('5 km in m')?->toString())->toBe('5000 m')
+        ->and(\Unitary\try_convert('5 florbs'))->toBeNull()
+        ->and(\Unitary\try_convert(5, 'florbs'))->toBeNull();
+});
+
+it('reads quantity strings in arithmetic and comparisons', function () {
+    expect(convert('1 m')->plus('50 cm')->toString())->toBe('1.5 m')
+        ->and(convert('2 h')->plus('30 m')->toString())->toBe('2.5 h')
+        ->and(convert('30 °C')->minus('10 °C')->toString())->toBe('20 Δ°C')
+        ->and(convert('3 m')->multipliedBy('2 m')->toString())->toBe('6 m²')
+        ->and(convert('5 m')->isBetween('1 m', '10 m'))->toBeTrue()
+        ->and(convert('1 mi')->isGreaterThan('1 km'))->toBeTrue()
+        ->and(convert('10 m')->isEqualTo('1000.4 cm', tolerance: '1 cm'))->toBeTrue()
+        ->and(convert('1 m')->plus('2')->toString())->toBe('3 m');
+});
+
+it('refuses a quantity string of another dimension', function () {
+    convert('1 m')->plus('5 kg');
+})->throws(\Unitary\Exceptions\IncompatibleUnitsException::class);

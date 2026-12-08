@@ -16,6 +16,9 @@ services:
         arguments: [Unitary\Quantity]
         tags: [phpstan.broker.dynamicStaticMethodReturnTypeExtension]
     -
+        class: Unitary\PHPStan\AggregateReturnTypeExtension
+        tags: [phpstan.broker.dynamicStaticMethodReturnTypeExtension]
+    -
         class: Unitary\PHPStan\QuantityMethodReturnTypeExtension
         tags: [phpstan.broker.dynamicMethodReturnTypeExtension]
 

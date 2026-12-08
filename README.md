@@ -9,6 +9,9 @@
 - [Working With Quantities](#working-with-quantities)
     - [Reading Values](#reading-values)
     - [Arithmetic](#arithmetic)
+    - [Rounding](#rounding)
+    - [Comparing](#comparing)
+    - [Totals and Averages](#totals-and-averages)
     - [Temperatures](#temperatures)
     - [Readable Output](#readable-output)
     - [Unit Names and Languages](#unit-names-and-languages)
@@ -20,6 +23,9 @@
     - [Inflation](#inflation)
 - [The Calculator](#the-calculator)
 - [Colors](#colors)
+    - [Contrast](#contrast)
+    - [Color Difference](#color-difference)
+    - [Mixing](#mixing)
 - [Time Zones](#time-zones)
 - [Coordinates and Distances](#coordinates-and-distances)
 - [Sizes and Scales](#sizes-and-scales)
@@ -194,6 +200,10 @@ Alternatively, the `tryConvert` method returns `null` instead of throwing an exc
 
 ```php
 Unitary::tryConvert('5 florbs');   // null
+
+use function Unitary\try_convert;
+
+try_convert('5 florbs');           // null
 ```
 
 Neither method throws, whatever the input. Division by zero, numbers too large to work with and unknown units all count as not understood.
@@ -213,9 +223,11 @@ Every conversion returns a `Quantity`. You may also create one directly:
 
 ```php
 use Unitary\Quantity;
+use function Unitary\quantity;
 
 Quantity::of(5, 'kg');
 Quantity::parse('5 ft 11 in');
+quantity(5, 'kg');
 ```
 
 ### Reading Values
@@ -246,12 +258,35 @@ json_encode(convert('£23'));
 // {"value":"23","unit":"GBP","unitName":"Pound sterling","dimension":"currency"}
 ```
 
+The `fromJson` method reads it back, from a string or a decoded array:
+
+```php
+Quantity::fromJson('{"value":"23","unit":"GBP"}');   // 23 GBP
+```
+
+When a value doesn't fit in 20 significant digits, the JSON also includes its exact `fraction`, so `fromJson` gets back exactly what you stored:
+
+```php
+$third = Quantity::of(1, 'm')->dividedBy(3);
+
+json_encode($third);                       // {"value":"0.33333333333333333333",…,"fraction":"1\/3"}
+Quantity::fromJson(json_encode($third));   // exactly 1/3 m
+```
+
 ### Arithmetic
 
 You may add, subtract, multiply and divide quantities. Unitary converts the units for you:
 
 ```php
 Quantity::of(1, 'm')->plus(Quantity::of(50, 'cm'));   // 1.5 m
+```
+
+Anywhere a method takes another quantity, you may pass it as a string instead. A plain number is read in the quantity's own unit:
+
+```php
+Quantity::of(1, 'm')->plus('50 cm');              // 1.5 m
+Quantity::of(1, 'm')->plus(2);                    // 3 m
+Quantity::of(5, 'm')->isBetween('1 m', '10 m');   // true
 ```
 
 Multiplying or dividing quantities creates new units, just like on paper:
@@ -275,6 +310,67 @@ The `simplify` method converts a quantity to SI base units:
 Quantity::of(36, 'km/h')->simplify();   // 10 m/s
 ```
 
+The `sqrt` and `root` methods divide the unit's powers, too:
+
+```php
+Quantity::of(9, 'm²')->sqrt();       // 3 m
+Quantity::of(27, 'km³')->root(3);    // 3 km
+Quantity::of(4, 'ha')->sqrt();       // 200 m
+```
+
+When a root isn't exact, it's given to 20 significant digits, so the square root of 2 m² is 1.4142135623730950488 m. A unit with no root, like `m` or `°C`, throws an `IncompatibleUnitsException`.
+
+### Rounding
+
+The `round`, `floor` and `ceil` methods round to a number of decimal places, and return a quantity in the same unit:
+
+```php
+$q = Quantity::of('1234.5678', 'm');
+
+$q->round(2);    // 1234.57 m
+$q->round(-2);   // 1200 m
+$q->floor();     // 1234 m
+$q->ceil(1);     // 1234.6 m
+```
+
+You may pass a `RoundingMode` as the second argument to `round`.
+
+### Comparing
+
+You may compare quantities in any units of the same dimension:
+
+```php
+$q = Quantity::of(1, 'm');
+
+$q->isGreaterThan(Quantity::of(90, 'cm'));                         // true
+$q->isBetween(Quantity::of(3, 'ft'), Quantity::of(4, 'ft'));       // true
+$q->isEqualTo(Quantity::of(100.4, 'cm'), Quantity::of(5, 'mm'));   // true, within 5 mm
+```
+
+The tolerance may be a quantity, or a number in the first quantity's unit. `isBetween` includes both ends unless you pass `inclusive: false`.
+
+To check whether a conversion will work before you try it, use the `canConvertTo` method. It never throws and never touches the network:
+
+```php
+$q->canConvertTo('ft');       // true
+$q->canConvertTo('kg');       // false
+$q->canConvertTo('florbs');   // false
+```
+
+A different currency counts as convertible once you've chosen an exchange rate provider.
+
+### Totals and Averages
+
+You may add up, average, or find the smallest or largest of several quantities. Pass them as arguments, or as an array or collection:
+
+```php
+Quantity::sum(Quantity::of(1, 'm'), Quantity::of(50, 'cm'));         // 1.5 m
+Quantity::average([Quantity::of(1, 'm'), Quantity::of(50, 'cm')]);   // 0.75 m
+Quantity::max(Quantity::of(1, 'm'), Quantity::of(4, 'ft'));          // 4 ft
+```
+
+`sum` and `average` give their answer in the first quantity's unit. `min` and `max` return one of the quantities you passed in, unchanged. With no quantities at all, they throw an `InvalidArgumentException`.
+
 ### Temperatures
 
 Subtracting one temperature from another gives you a temperature *difference*. Differences convert without the offset, so a change of 20 °C is a change of 36 °F:
@@ -288,6 +384,8 @@ When you add a temperature to another, Unitary treats the second one as a differ
 ```php
 convert('20 °C + 5 °F');   // 22.78 °C
 ```
+
+`Quantity::sum` adds temperatures the same way, so every temperature after the first is a change. `Quantity::average` treats them all as readings, so the average of 20 °C and 50 °F is 15 °C.
 
 ### Readable Output
 
@@ -514,6 +612,72 @@ Colors outside the sRGB gamut keep their values, except when you convert them to
 Color::parse('oklch(70% 0.4 150)')->toHex();   // #00c248
 ```
 
+You may check whether a color fits in sRGB or Display P3, and bring it inside with the same algorithm. The result stays in the color's own space:
+
+```php
+$green = Color::parse('color(display-p3 0 1 0)');
+
+$green->inGamut();                        // false
+$green->inGamut(ColorSpace::DisplayP3);   // true
+$green->toGamut();                        // color(display-p3 0.4515 0.9712 0.3319)
+
+Color::parse('oklch(70% 0.4 150)')->toGamut(ColorSpace::DisplayP3);   // oklch(70.77% 0.2878 147.88)
+```
+
+Only sRGB (or any space built on it, like HSL and hex) and Display P3 have a gamut. Asking about Lab, OKLCH or XYZ throws an `InvalidArgumentException`.
+
+### Contrast
+
+You may measure the WCAG 2 contrast ratio between two colors, from 1 to 21, and check it against the AA or AAA level:
+
+```php
+$text = Color::parse('#777777');
+$white = Color::parse('white');
+
+$text->contrastRatio($white);                            // 4.478…
+$text->meetsContrast($white);                            // false (AA needs 4.5)
+$text->meetsContrast($white, largeText: true);           // true (AA needs 3)
+$text->meetsContrast($white, 'AAA', largeText: true);    // false (AAA needs 4.5)
+```
+
+The ratio is never rounded, so 4.478 fails AA. Colors outside sRGB are gamut-mapped into it first, as above, and alpha is ignored. `luminance()` gives the WCAG relative luminance on its own.
+
+### Color Difference
+
+You may measure how different two colors look with `deltaE()`. It uses CIEDE2000 by default, where a difference of about 1 is just noticeable. CIE76 and ΔEOK (the distance in Oklab, where about 0.02 is just noticeable) are also available:
+
+```php
+use Unitary\Color\DeltaE;
+
+$tomato = Color::parse('tomato');
+$orangeRed = Color::parse('orangered');
+
+$tomato->deltaE($orangeRed);                  // 8.0957…
+$tomato->deltaE($orangeRed, DeltaE::Cie76);   // 25.4135…
+$tomato->deltaE($orangeRed, 'ok');            // 0.0507…
+```
+
+### Mixing
+
+You may mix two colors the way CSS `color-mix()` does. The amount is how much of the second color to use, and the mix happens in Oklab unless you pick another space. As in CSS, the result is in the space you mixed in:
+
+```php
+$red = Color::parse('red');
+$blue = Color::parse('blue');
+
+$red->mix($blue);                                // oklab(54% 0.0962 -0.0928)
+$red->mix($blue, 0.25, ColorSpace::Oklch);       // oklch(58.4% 0.2716 357.94)
+$red->mix($blue, in: 'srgb');                    // rgb(127.5 0 127.5)
+```
+
+In spaces with a hue, like OKLCH and HSL, the hue goes the shorter way round. A hue that means nothing after conversion, like white's, takes the other color's hue. Channels are weighted by alpha, so a nearly transparent color has little pull on the result.
+
+You may get evenly spaced colors for a gradient, including both ends:
+
+```php
+$red->steps($blue, 5);   // 5 Oklab colors: #ff0000, #c6496d, #8c53a2, #5147d2, #0000ff as hex
+```
+
 ## Time Zones
 
 You may convert times between zones using city names, zone names or abbreviations:
@@ -530,6 +694,19 @@ Timezone::resolve('BST');        // BST (+01:00)
 An abbreviation for standard or daylight time, such as `EST`, `PDT` or `BST`, always means its own offset. `EST` is -05:00 even in July, when New York is on EDT. A generic abbreviation, such as `ET` or `PT`, follows the zone's daylight saving time.
 
 When the clocks go forward, some wall-clock times never happen. Unitary throws a `ParseException` for them, e.g. `2026-03-08 2:30am New York`. When the clocks go back, some times happen twice. Unitary picks the earlier one, so `2026-11-01 1:30am New York` is 01:30 EDT (-04:00).
+
+You may choose differently with the `skipped` and `repeated` arguments of `ZonedTime::of()`, `parse()` and `tryParse()`. Each takes a `Disambiguation`: `Earlier`, `Later` or `Reject`:
+
+```php
+use Unitary\Time\Disambiguation;
+use Unitary\Time\ZonedTime;
+
+ZonedTime::parse('2026-03-08 2:30am New York', skipped: Disambiguation::Later);    // 2026-03-08T03:30:00-04:00[America/New_York]
+ZonedTime::parse('2026-11-01 1:30am New York', repeated: Disambiguation::Later);   // 2026-11-01T01:30:00-05:00[America/New_York]
+ZonedTime::parse('2026-11-01 1:30am New York', repeated: Disambiguation::Reject);  // throws ParseException
+```
+
+For a skipped time, `Later` moves it forward by the size of the gap, so 2:30am becomes 3:30am. `Earlier` moves it back, so 2:30am becomes 1:30am.
 
 ## Coordinates and Distances
 
@@ -551,6 +728,31 @@ $london->toUtm();
 $london->toGeohash();
 $london->distanceTo(Coordinate::parse('48.8566, 2.3522'))->to('km');
 ```
+
+You may also find the bearing on arrival, the point halfway along, or where you end up after travelling a distance on a bearing:
+
+```php
+$paris = Coordinate::parse('48.8566, 2.3522');
+
+$london->bearingTo($paris);          // 148.046085477281°
+$london->finalBearingTo($paris);     // 149.951406198097°
+$london->midpointTo($paris);         // 50.188664, 1.146617
+$london->destination(90, '10 km');   // 51.507112, 0.016431
+```
+
+The distance may be a `Quantity` or a string in any length unit. `midpointTo()` and `destination()` take a `DistanceMethod`, like `distanceTo()`.
+
+`boundingBox()` returns the smallest latitude and longitude box around a circle of a given radius, e.g. to search a database for nearby points before measuring the exact distance:
+
+```php
+$box = $london->boundingBox('10 km');
+
+$box->south;               // 51.4173181067345
+$box->north;               // 51.597080508106
+$box->contains($paris);    // false
+```
+
+When the box crosses the antimeridian, `west` is greater than `east`, and `crossesAntimeridian()` returns true. When the circle reaches a pole, the box runs to that pole and covers every longitude.
 
 Distances follow the WGS84 ellipsoid, using the same algorithm as GeographicLib, so they work for any two points, including opposite sides of the Earth. They're worked out in floating point, so Unitary keeps 15 significant figures. UTM and MGRS only cover latitudes from 80°S to 84°N, and Unitary doesn't support the polar UPS grid.
 
@@ -663,13 +865,16 @@ Parcel::query()
 
 You can't query or sort a `withUnit` column that holds currencies, or one without a dimension. Unitary stores money in its own currency, so 100 GBP and 5,000 JPY can't be compared in SQL, and a column without a dimension may mix kilograms and meters. These query methods throw an `InvalidQuantityException` for those columns. To query money, store it in a single currency with `AsQuantity::of(Currency::USD)`.
 
-Unitary stores values with up to 20 decimal places. Most decimal columns have fewer, so the database rounds or truncates the value without warning. To store values exactly, use `decimal(38, 20)` or a string column:
+Unitary stores values with up to 20 decimal places. Most decimal columns have fewer, so the database rounds or truncates the value without warning. The `quantity` migration method creates columns wide enough to store values exactly:
 
 ```php
-$table->decimal('weight', 38, 20);
-$table->decimal('height_value', 38, 20);
-$table->string('height_unit');
+Schema::create('parcels', function (Blueprint $table) {
+    $table->quantity('weight');                                    // weight: decimal(38, 20)
+    $table->quantity('height', withUnit: true, nullable: true);   // height_value and height_unit
+});
 ```
+
+To remove them again, use `$table->dropQuantity('height', withUnit: true)`. If you'd rather write the columns yourself, use `decimal(38, 20)` or a string column for the value.
 
 ### Validation
 
@@ -779,9 +984,15 @@ enum AncientLength: string implements MeasurementUnit
 To use them everywhere, register them with the default converter:
 
 ```php
-Unitary::converter()->units()->register(...AncientLength::cases());
+Unitary::register(...AncientLength::cases());
 
 convert('3 cubits to m');   // 1.3716 m
+```
+
+The `reset` method forgets registered units and the exchange rate provider, and goes back to the defaults. This is useful between tests, or between jobs in a long-running worker:
+
+```php
+Unitary::reset();
 ```
 
 To keep them separate, create a `Converter` with its own registry instead. Quantities it creates remember it, so `to`, `breakdown` and `humanize` find your units too:
@@ -806,7 +1017,7 @@ try {
 }
 ```
 
-The most common exceptions are `ParseException`, `UnknownUnitException` and `IncompatibleUnitsException`. Maths with no answer, like dividing by zero, throws an `ArithmeticException`.
+The most common exceptions are `ParseException`, `UnknownUnitException` and `IncompatibleUnitsException`. Maths with no answer, like dividing by zero or the square root of a negative number, throws an `ArithmeticException`. An answer with no unit, like the square root of `5 m`, throws an `IncompatibleUnitsException`.
 
 ## Development
 
