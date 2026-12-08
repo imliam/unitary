@@ -112,6 +112,7 @@ it('reports unit mistakes at analysis time', function (int $line, string $messag
     [82, 'Unitary: Cannot add mass (kg) to length (m).'],
     [83, 'Unitary: Cannot compare length (m) with time (s).'],
     [84, 'Unitary: Unable to parse "5 florbs" as a quantity: unknown unit "florbs".'],
+    [85, 'Unitary: Cannot compare length (m) with mass (kg).'],
 ])->group('phpstan');
 
 it('reports a non-finite number with a unit', function () {

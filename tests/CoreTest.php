@@ -126,3 +126,40 @@ it('reads quantity strings in arithmetic and comparisons', function () {
 it('refuses a quantity string of another dimension', function () {
     convert('1 m')->plus('5 kg');
 })->throws(\Unitary\Exceptions\IncompatibleUnitsException::class);
+
+it('has Carbon-style short names for comparisons', function () {
+    $q = convert('1 m');
+
+    expect($q->eq('100 cm'))->toBeTrue()
+        ->and($q->eq('100.4 cm', tolerance: '5 mm'))->toBeTrue()
+        ->and($q->ne('1 ft'))->toBeTrue()
+        ->and($q->isNotEqualTo('100 cm'))->toBeFalse()
+        ->and($q->gt('90 cm'))->toBeTrue()
+        ->and($q->gte('100 cm'))->toBeTrue()
+        ->and($q->lt('1 yd'))->toBeFalse()
+        ->and($q->lte('1 m'))->toBeTrue();
+});
+
+it('writes JSON that fromJson reads back exactly', function () {
+    $q = Quantity::of('1/3', 'km/h');
+
+    expect($q->toJson())->toBe(json_encode($q))
+        ->and(Quantity::fromJson($q->toJson())->eq($q))->toBeTrue()
+        ->and($q->toJson(JSON_PRETTY_PRINT))->toContain("\n    \"unit\"");
+});
+
+it('takes quantities and nested calls in calculator functions', function (string $expression, string $expected) {
+    expect((string) Unitary::evaluate($expression))->toBe($expected);
+})->with([
+    ['sqrt(81)', '9'],
+    ['sqrt(max(81, 101 - 1))', '10'],
+    ['round(2.567, 2)', '2.57'],
+    ['floor(2.5 m)', '2 m'],
+    ['max(1 ft, 20 cm) in cm', '30.48 cm'],
+    ['sqrt(16 m²)', '4 m'],
+    ['sqrt(1 ha) in m', '100 m'],
+]);
+
+it('refuses the square root of a unit with no root in the calculator', function () {
+    expect(Unitary::tryConvert('sqrt(4 m)'))->toBeNull();
+});

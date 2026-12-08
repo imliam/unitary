@@ -82,3 +82,4 @@ $length->plus('50 cm');
 $length->plus('5 kg');
 $length->isBetween('1 m', '3 s');
 $length->plus('5 florbs');
+$length->gt('5 kg');

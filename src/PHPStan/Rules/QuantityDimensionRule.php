@@ -39,6 +39,13 @@ final class QuantityDimensionRule implements Rule
         'isLessThan' => 'compare %1$s with %2$s',
         'isLessThanOrEqualTo' => 'compare %1$s with %2$s',
         'isBetween' => 'compare %1$s with %2$s',
+        'isNotEqualTo' => 'compare %1$s with %2$s',
+        'eq' => 'compare %1$s with %2$s',
+        'ne' => 'compare %1$s with %2$s',
+        'gt' => 'compare %1$s with %2$s',
+        'gte' => 'compare %1$s with %2$s',
+        'lt' => 'compare %1$s with %2$s',
+        'lte' => 'compare %1$s with %2$s',
         'withUncertainty' => 'use %2$s as the uncertainty of %1$s',
     ];
 

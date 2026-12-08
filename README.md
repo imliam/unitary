@@ -251,12 +251,14 @@ convert('1234567.891 m')->format();                // "1,234,567.891 m"
 convert('1234567.891 m')->format(locale: 'de');    // "1.234.567,891 m"
 ```
 
-Quantities may also be converted to JSON:
+Quantities may also be converted to JSON, using `toJson` or `json_encode`:
 
 ```php
-json_encode(convert('£23'));
+convert('£23')->toJson();
 // {"value":"23","unit":"GBP","unitName":"Pound sterling","dimension":"currency"}
 ```
+
+`toJson` accepts the same flags as `json_encode`, like `JSON_PRETTY_PRINT`.
 
 The `fromJson` method reads it back, from a string or a decoded array:
 
@@ -269,8 +271,8 @@ When a value doesn't fit in 20 significant digits, the JSON also includes its ex
 ```php
 $third = Quantity::of(1, 'm')->dividedBy(3);
 
-json_encode($third);                       // {"value":"0.33333333333333333333",…,"fraction":"1\/3"}
-Quantity::fromJson(json_encode($third));   // exactly 1/3 m
+$third->toJson();                       // {"value":"0.33333333333333333333",…,"fraction":"1\/3"}
+Quantity::fromJson($third->toJson());   // exactly 1/3 m
 ```
 
 ### Arithmetic
@@ -349,6 +351,22 @@ $q->isEqualTo(Quantity::of(100.4, 'cm'), Quantity::of(5, 'mm'));   // true, with
 
 The tolerance may be a quantity, or a number in the first quantity's unit. `isBetween` includes both ends unless you pass `inclusive: false`.
 
+Every comparison has a long name and a short one, like Carbon's:
+
+| Long | Short |
+|---|---|
+| `isEqualTo` | `eq` |
+| `isNotEqualTo` | `ne` |
+| `isGreaterThan` | `gt` |
+| `isGreaterThanOrEqualTo` | `gte` |
+| `isLessThan` | `lt` |
+| `isLessThanOrEqualTo` | `lte` |
+
+```php
+$q->gte('100 cm');   // true
+$q->lt('1 yd');      // false
+```
+
 To check whether a conversion will work before you try it, use the `canConvertTo` method. It never throws and never touches the network:
 
 ```php
@@ -366,6 +384,7 @@ You may add up, average, or find the smallest or largest of several quantities. 
 ```php
 Quantity::sum(Quantity::of(1, 'm'), Quantity::of(50, 'cm'));         // 1.5 m
 Quantity::average([Quantity::of(1, 'm'), Quantity::of(50, 'cm')]);   // 0.75 m
+Quantity::min(Quantity::of(1, 'm'), Quantity::of(4, 'ft'));          // 1 m
 Quantity::max(Quantity::of(1, 'm'), Quantity::of(4, 'ft'));          // 4 ft
 ```
 
@@ -568,7 +587,16 @@ Unitary::evaluate('$55 - 10%');                                  // 49.5 USD
 Unitary::evaluate('50 is what % of 200');                        // 25%
 ```
 
-The calculator supports `+ − × ÷ ^`, parentheses, and the functions `round`, `floor`, `ceil`, `abs`, `min`, `max` and `sqrt`.
+The calculator supports `+ − × ÷ ^`, parentheses, and the functions `round`, `floor`, `ceil`, `abs`, `min`, `max` and `sqrt`. Functions take quantities as well as numbers, and may be nested:
+
+```php
+Unitary::evaluate('sqrt(81)');                 // 9
+Unitary::evaluate('sqrt(max(81, 101 - 1))');   // 10
+Unitary::evaluate('round(2.567, 2)');          // 2.57
+Unitary::evaluate('floor(2.5 m)');             // 2 m
+Unitary::evaluate('max(1 ft, 20 cm) in cm');   // 30.48 cm
+Unitary::evaluate('sqrt(16 m²)');              // 4 m
+```
 
 Maths with no answer throws an `ArithmeticException`. This includes dividing by zero, the square root of a negative number, and a power with more than 10,000 digits, like `9^9^9`. Odd roots of negative numbers work, so `(-8)^(1/3)` is -2.
 

@@ -458,7 +458,7 @@ final class Evaluator
             'max' => array_reduce($arguments, fn (Quantity $carry, Quantity $q) => $q->isGreaterThan($carry) ? $q : $carry, $first),
             'sqrt' => $this->isRatio($first)
                 ? $this->plain(Transcendental::power((string) $this->scalar($first), BigRational::of('1/2')))
-                : throw ParseException::cannotParse($expression, 'expression', 'sqrt() only takes plain numbers'),
+                : $first->withConverter($this->converter)->sqrt(),
             default => throw ParseException::cannotParse($expression, 'expression', sprintf('unknown function "%s"', $function)),
         };
     }

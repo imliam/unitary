@@ -751,6 +751,77 @@ final readonly class Quantity implements JsonSerializable, Stringable
         return $this->compareTo($that) <= 0;
     }
 
+    /**
+     * @param  self<Unit>|BigNumber|int|float|string  $that
+     * @param  self<Unit>|BigNumber|int|float|string|null  $tolerance
+     */
+    public function isNotEqualTo(self|BigNumber|int|float|string $that, self|BigNumber|int|float|string|null $tolerance = null): bool
+    {
+        return ! $this->isEqualTo($that, $tolerance);
+    }
+
+    /**
+     * Short for isEqualTo(), as in Carbon.
+     *
+     * @param  self<Unit>|BigNumber|int|float|string  $that
+     * @param  self<Unit>|BigNumber|int|float|string|null  $tolerance
+     */
+    public function eq(self|BigNumber|int|float|string $that, self|BigNumber|int|float|string|null $tolerance = null): bool
+    {
+        return $this->isEqualTo($that, $tolerance);
+    }
+
+    /**
+     * Short for isNotEqualTo(), as in Carbon.
+     *
+     * @param  self<Unit>|BigNumber|int|float|string  $that
+     * @param  self<Unit>|BigNumber|int|float|string|null  $tolerance
+     */
+    public function ne(self|BigNumber|int|float|string $that, self|BigNumber|int|float|string|null $tolerance = null): bool
+    {
+        return $this->isNotEqualTo($that, $tolerance);
+    }
+
+    /**
+     * Short for isGreaterThan(), as in Carbon.
+     *
+     * @param  self<Unit>|BigNumber|int|float|string  $that
+     */
+    public function gt(self|BigNumber|int|float|string $that): bool
+    {
+        return $this->isGreaterThan($that);
+    }
+
+    /**
+     * Short for isGreaterThanOrEqualTo(), as in Carbon.
+     *
+     * @param  self<Unit>|BigNumber|int|float|string  $that
+     */
+    public function gte(self|BigNumber|int|float|string $that): bool
+    {
+        return $this->isGreaterThanOrEqualTo($that);
+    }
+
+    /**
+     * Short for isLessThan(), as in Carbon.
+     *
+     * @param  self<Unit>|BigNumber|int|float|string  $that
+     */
+    public function lt(self|BigNumber|int|float|string $that): bool
+    {
+        return $this->isLessThan($that);
+    }
+
+    /**
+     * Short for isLessThanOrEqualTo(), as in Carbon.
+     *
+     * @param  self<Unit>|BigNumber|int|float|string  $that
+     */
+    public function lte(self|BigNumber|int|float|string $that): bool
+    {
+        return $this->isLessThanOrEqualTo($that);
+    }
+
     public function isZero(): bool
     {
         return $this->value->isZero();
@@ -938,6 +1009,15 @@ final readonly class Quantity implements JsonSerializable, Stringable
     public function __toString(): string
     {
         return $this->toString();
+    }
+
+    /**
+     * The quantity as a JSON string, which fromJson() reads back exactly.
+     * Takes json_encode()'s flags, like Laravel's toJson().
+     */
+    public function toJson(int $flags = 0): string
+    {
+        return json_encode($this, $flags | JSON_THROW_ON_ERROR);
     }
 
     /**
