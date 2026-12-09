@@ -6,6 +6,7 @@ namespace Unitary\Parsing;
 
 use IntlChar;
 use IntlException;
+use Locale;
 use NumberFormatter;
 use Unitary\Exceptions\InvalidArgumentException;
 use ValueError;
@@ -117,11 +118,31 @@ final class LocalizedNumbers
      */
     public static function formatter(string $locale, int $style): NumberFormatter
     {
+        if (! self::isKnownLocale($locale)) {
+            throw new InvalidArgumentException(sprintf('Unknown locale "%s"', $locale));
+        }
+
         try {
             return new NumberFormatter(str_replace('-', '_', $locale), $style);
         } catch (ValueError|IntlException $e) {
             throw new InvalidArgumentException(sprintf('Unknown locale "%s"', $locale), previous: $e);
         }
+    }
+
+    /**
+     * Whether ICU knows the locale's language. PHP 8.4 and later reject a locale like "xx"
+     * when making a formatter; earlier versions quietly fall back to the root locale, so
+     * the same check is made here.
+     */
+    public static function isKnownLocale(string $locale): bool
+    {
+        if (PHP_VERSION_ID >= 80400 || $locale === '' || ! class_exists(Locale::class)) {
+            return true;
+        }
+
+        $language = (string) Locale::getPrimaryLanguage($locale);
+
+        return $language !== '' && Locale::getDisplayLanguage($language, 'en') !== $language;
     }
 
     /**

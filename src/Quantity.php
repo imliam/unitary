@@ -20,6 +20,7 @@ use Unitary\Exceptions\IncompatibleUnitsException;
 use Unitary\Exceptions\InvalidArgumentException;
 use Unitary\Exceptions\UnitaryException;
 use Unitary\Formatting\UnitNames;
+use Unitary\Parsing\LocalizedNumbers;
 use Unitary\Parsing\NumberParser;
 use Unitary\Preferences\UnitPreferences;
 use Unitary\Support\Exact;
@@ -1103,6 +1104,10 @@ final readonly class Quantity implements JsonSerializable, Stringable
             return $cache[$locale];
         }
 
+        if (! LocalizedNumbers::isKnownLocale($locale)) {
+            throw new InvalidArgumentException(sprintf('"%s" is not a valid locale', $locale));
+        }
+
         try {
             $formatter = new \NumberFormatter($locale, \NumberFormatter::DECIMAL);
         } catch (\ValueError $e) {
@@ -1131,6 +1136,10 @@ final readonly class Quantity implements JsonSerializable, Stringable
         static $cache = [];
 
         return $cache[$locale.'|'.$currency->value.'|'.($negative ? '-' : '+')] ??= (static function () use ($locale, $currency, $negative): ?array {
+            if (! LocalizedNumbers::isKnownLocale($locale)) {
+                return null;
+            }
+
             try {
                 $formatted = (new \NumberFormatter($locale, \NumberFormatter::CURRENCY))->formatCurrency($negative ? -1 : 1, $currency->value);
             } catch (\ValueError) {
