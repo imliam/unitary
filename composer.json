@@ -30,7 +30,11 @@
         "brick/math": "^1"
     },
     "require-dev": {
-        "orchestra/testbench": "^11.3",
+        "filament/forms": "^4.0 || ^5.0",
+        "filament/infolists": "^4.0 || ^5.0",
+        "filament/tables": "^4.0 || ^5.0",
+        "livewire/livewire": "^3.6 || ^4.0",
+        "orchestra/testbench": "^9.0 || ^10.0 || ^11.3",
         "pestphp/pest": "^3.0 || ^4.0",
         "phpstan/phpstan": "^2.0",
         "psr/http-client": "^1.0",
@@ -40,6 +44,8 @@
     "suggest": {
         "psr/simple-cache": "Cache live exchange rates with any PSR-16 cache via Psr16RateCache",
         "psr/http-client": "Use your own PSR-18 HTTP client to fetch exchange rates",
+        "filament/forms": "QuantityInput, QuantityColumn and QuantityEntry for Filament 4 and 5",
+        "livewire/livewire": "Hold quantities in Livewire component properties and bind them with wire:model",
         "illuminate/support": "Laravel integration: casts, validation rules, Blade directive, config-driven exchange rates (auto-discovered)",
         "phpstan/extension-installer": "Registers the Unitary PHPStan extension automatically (typed quantities, unit checks on literals)",
         "ext-intl": "Locale-specific separators in Quantity::format(locale: ...), and unit names in other languages with format(display: ...)"

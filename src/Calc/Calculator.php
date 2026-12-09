@@ -14,6 +14,7 @@ use Unitary\Exceptions\IncompatibleUnitsException;
 use Unitary\Exceptions\ParseException;
 use Unitary\Exceptions\UnknownUnitException;
 use Unitary\Geo\Coordinate;
+use Unitary\Parsing\Phrasing;
 use Unitary\Quantity;
 use Unitary\Scales\Scale;
 use Unitary\Time\ZonedTime;
@@ -79,6 +80,7 @@ final class Calculator
             return null;
         }
 
+        $line = Phrasing::normalize($line);
         $name = null;
 
         if (preg_match('/^(?<name>[\p{L}_][\p{L}\p{N}_]*)\s*=\s*(?<expression>.+)$/u', $line, $matches)

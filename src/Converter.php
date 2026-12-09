@@ -29,6 +29,7 @@ use Unitary\Geo\CoordinateFormat;
 use Unitary\Geo\Distance;
 use Unitary\Inflation\Inflation;
 use Unitary\Parsing\NumberParser;
+use Unitary\Parsing\Phrasing;
 use Unitary\Parsing\QuantityParser;
 use Unitary\Scales\Scale;
 use Unitary\Scales\Scales;
@@ -98,6 +99,7 @@ final class Converter
      *  - coordinates and distances:      ('51°30′26″N 0°7′39″W to decimal'), ('51.5,-0.12 to 48.85,2.35 in miles')
      *  - sizes and scales:               ('UK 9 shoe in EU'), ('A4 in inches'), ('gas mark 4 in °F')
      *  - substances:                     ('1 cup of flour in g'), ('10 gal of diesel in lb CO2')
+     *  - questions:                      ('how many cm in 5 ft?'), ('what is 5 kg in lb'), ('5 kg is how many lb')
      *
      * @throws ParseException|UnknownUnitException|IncompatibleUnitsException|ExchangeRateUnavailableException
      *
@@ -230,7 +232,7 @@ final class Converter
     public function parse(string $input): Quantity|Color|ZonedTime|Coordinate|Scale
     {
         try {
-            return $this->parseInput(trim($input));
+            return $this->parseInput(Phrasing::normalize($input));
         } catch (MathException $e) {
             throw ArithmeticException::from($e);
         }

@@ -37,6 +37,16 @@ final class LocalizedNumbers
     ];
 
     /**
+     * Regions that write numbers differently from the rest of their language, for when
+     * ext-intl isn't installed. The third value is the size of groups after the first.
+     */
+    private const REGIONAL_SEPARATORS = [
+        'de_CH' => ['.', '’', 3], 'de_LI' => ['.', '’', 3], 'it_CH' => ['.', '’', 3],
+        'es_MX' => ['.', ',', 3], 'es_US' => ['.', ',', 3], 'es_419' => ['.', ',', 3],
+        'en_IN' => ['.', ',', 2], 'hi_IN' => ['.', ',', 2],
+    ];
+
+    /**
      * Characters treated as a space in numbers grouped with spaces, like "1 234".
      */
     private const SPACES = " \u{00A0}\u{202F}\u{2009}";
@@ -129,7 +139,17 @@ final class LocalizedNumbers
             }
         }
 
-        $language = strtolower(explode('_', str_replace('-', '_', $locale))[0]);
+        $parts = explode('_', str_replace('-', '_', $locale));
+        $language = strtolower($parts[0]);
+        $region = strtoupper($parts[1] ?? '');
+
+        if (isset(self::REGIONAL_SEPARATORS["{$language}_{$region}"])) {
+            return self::REGIONAL_SEPARATORS["{$language}_{$region}"];
+        }
+
+        if ($language === 'hi') {
+            return ['.', ',', 2];
+        }
 
         return [...(self::SEPARATORS[$language] ?? ['.', ',']), 3];
     }

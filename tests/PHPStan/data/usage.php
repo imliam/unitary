@@ -83,3 +83,6 @@ $length->plus('5 kg');
 $length->isBetween('1 m', '3 s');
 $length->plus('5 florbs');
 $length->gt('5 kg');
+dumpType(convert('how many cm in 5 ft?'));
+dumpType(convert('what is 5 kg in lb'));
+convert('how many metres are in 5 kg');

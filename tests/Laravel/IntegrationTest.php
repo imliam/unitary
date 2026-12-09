@@ -63,7 +63,7 @@ it('writes units in the app language in the @quantity Blade directive', function
     config(['unitary.region' => 'US']);
 
     expect(Blade::render("@quantity('180 cm', 0, usage: 'person-height', display: 'long')"))->toBe("5 pieds 11\u{00A0}pouces");
-});
+})->skip(! extension_loaded('intl'), 'Needs the intl extension.');
 
 it('picks units for the region in the @quantity Blade directive', function () {
     app()->setLocale('en_GB');

@@ -11,8 +11,10 @@ use Illuminate\Contracts\Validation\Factory as ValidationFactory;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Validation\Validator;
+use Livewire\LivewireManager;
 use Unitary\Converter;
 use Unitary\Laravel\Casts\Units;
+use Unitary\Laravel\Livewire\QuantitySynth;
 use Unitary\Laravel\Rules\CurrencyRule;
 use Unitary\Laravel\Rules\QuantityRule;
 use Unitary\Laravel\Rules\UnitRule;
@@ -55,6 +57,12 @@ final class UnitaryServiceProvider extends ServiceProvider
         Blade::directive('quantity', fn (string $expression) => "<?php echo e(\\Unitary\\Laravel\\QuantityFormatter::format({$expression})); ?>");
 
         Macros::register();
+
+        if (class_exists(LivewireManager::class)) {
+            $this->callAfterResolving(LivewireManager::class, function (LivewireManager $livewire): void {
+                $livewire->propertySynthesizer(QuantitySynth::class);
+            });
+        }
 
         $this->callAfterResolving(ValidationFactory::class, function (ValidationFactory $validator): void {
             $this->registerRule($validator, 'quantity', fn (array $parameters) => QuantityRule::fromParameters($parameters));

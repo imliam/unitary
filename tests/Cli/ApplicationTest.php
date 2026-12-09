@@ -205,13 +205,16 @@ it('caches rate tables on disk', function () {
     rmdir($directory);
 });
 
-it('groups digits by default, with --plain for raw output and --locale for other conventions', function () {
+it('groups digits by default, with --plain for raw output', function () {
     expect(cli(['1000000000 km/s'])['out'])->toBe("1,000,000,000 km/s\n")
-        ->and(cli(['1000000000 km/s', '--plain'])['out'])->toBe("1000000000 km/s\n")
-        ->and(cli(['1234567.891 m', '--locale=de'])['out'])->toBe("1.234.567,891 m\n")
+        ->and(cli(['1000000000 km/s', '--plain'])['out'])->toBe("1000000000 km/s\n");
+});
+
+it('groups digits the way --locale does', function () {
+    expect(cli(['1234567.891 m', '--locale=de'])['out'])->toBe("1.234.567,891 m\n")
         ->and(cli(['1234567.891 m'], env: ['LANG' => 'de_DE.UTF-8'])['out'])->toBe("1.234.567,891 m\n")
         ->and(cli(['1234567.891 m'], env: ['LANG' => 'C'])['out'])->toBe("1,234,567.891 m\n");
-});
+})->skip(! extension_loaded('intl'), 'Needs the intl extension.');
 
 it('checks whether input is understood', function () {
     expect(cli(['check', '5 ft 11 in']))->toMatchArray(['code' => 0, 'out' => "yes\n"])
@@ -247,7 +250,7 @@ it('writes units narrow, short or long with --display', function () {
         ->and(cli(['180 cm', '--usage=person-height', '--region=US', '--display=long', '--precision=0'])['out'])->toBe("5 feet 11 inches\n")
         ->and(cli(['2 in', '--display=wide']))->toMatchArray(['code' => 1, 'out' => ''])
         ->and(cli(['2 in', '--display=wide'])['err'])->toContain('--display must be narrow, short or long');
-});
+})->skip(! extension_loaded('intl'), 'Needs the intl extension.');
 
 
 it('reads input the way --locale writes it', function () {
@@ -259,7 +262,7 @@ it('reads input the way --locale writes it', function () {
         ->and(cli(['--locale=de', '£23 in USD'])['out'])->toContain('28,75')
         ->and(cli(['--locale=de', '1,5 kg to m'])['err'])->toBe("error: Cannot convert kg (mass) to m (length)\n")
         ->and(cli(['--locale=de', '1,5 florbs'])['err'])->toContain('Unable to parse "1,5 florbs"');
-});
+})->skip(! extension_loaded('intl'), 'Needs the intl extension.');
 
 it('prints failures as JSON on stdout with --json', function () {
     $result = cli(['5 kilometrs to mi', '--json']);
@@ -308,4 +311,25 @@ it('only needs a valid rates provider when converting currencies', function () {
         ->and($run(['check', '£5 in USD'], $env))->toMatchArray(['code' => 0, 'out' => "yes\n"])
         ->and($run(['£5 in USD'], $env)['err'])->toContain('Unknown rates provider "nope" in UNITARY_EXCHANGE_RATES')
         ->and($run(['--help'], [])['out'])->toContain('UNITARY_EXCHANGE_RATES')->not->toContain('UNITARY_RATES ');
+});
+
+it('breaks a conversion down into several units on the command line', function (string $input, string $expected) {
+    expect(cli([$input]))->toBe(['code' => 0, 'out' => $expected."\n", 'err' => '']);
+})->with([
+    ['1.8 m in feet and inches', '5 ft 10.87 in'],
+    ['1.8 m in ft, in', '5 ft 10.87 in'],
+    ['100000 s in h, min and s', '27 h 46 min 40 s'],
+    ['how many feet and inches is 1.8 m?', '5 ft 10.87 in'],
+    ['5 ft and 3 in in cm', '160.02 cm'],
+]);
+
+it('prints a breakdown as JSON on the command line', function () {
+    $json = json_decode(cli(['--json', '1.8 m in feet and inches'])['out'], true);
+
+    expect($json['type'])->toBe('breakdown')
+        ->and($json['formatted'])->toBe('5 ft 10.87 in');
+});
+
+it('reports an unknown unit in a breakdown target on the command line', function () {
+    expect(cli(['5 kg in m and s'])['code'])->not->toBe(0);
 });

@@ -25,6 +25,7 @@ use Unitary\Exceptions\UnitaryException;
 use Unitary\Exceptions\UnknownUnitException;
 use Unitary\Geo\Coordinate;
 use Unitary\Parsing\LocalizedNumbers;
+use Unitary\Parsing\Phrasing;
 use Unitary\Preferences\UnitPreferences;
 use Unitary\Quantity;
 use Unitary\Scales\Scale;
@@ -443,11 +444,37 @@ final class Application
             $this->recorder->last = null;
         }
 
-        $result = $this->convertInLocale($expression);
+        $result = $this->breakdown($expression) ?? $this->convertInLocale($expression);
 
         return $this->options->usage !== null && $result instanceof Quantity
             ? $result->forLocale($this->region(), $this->options->usage)
             : $result;
+    }
+
+    /**
+     * "1.8 m in feet and inches", "100000 s in h, min and s": a conversion into several units at once.
+     */
+    private function breakdown(string $expression): ?Breakdown
+    {
+        $expression = Phrasing::normalize($expression);
+
+        if (! preg_match('/^(?<source>.+)\s(?:in|to|into|as)\s+(?<units>.+?(?:\s*(?:,|&|\band\b)\s*.+?)+)$/iu', $expression, $m)) {
+            return null;
+        }
+
+        try {
+            $source = $this->convertInLocale($m['source']);
+
+            if (! $source instanceof Quantity) {
+                return null;
+            }
+
+            $units = preg_split('/\s*(?:,\s*(?:and\s+)?|&|\band\b)\s*/iu', trim($m['units'])) ?: [];
+
+            return $source->breakdown(...array_values(array_filter($units, fn (string $unit) => $unit !== '')));
+        } catch (UnitaryException) {
+            return null;
+        }
     }
 
     /**

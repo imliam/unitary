@@ -27,7 +27,7 @@ use Unitary\Units\Ratio;
 /**
  * Tokenizes and evaluates one arithmetic expression over quantities.
  *
- * Precedence, loosest first: + − · × ÷ at · of on off · unary − · ^
+ * Precedence, loosest first: + − · × ÷ at for · of on off · unary − · ^
  *
  * @internal
  */
@@ -36,13 +36,13 @@ final class Evaluator
     private const SEPARATOR = '/\s(?:to|in|into|as)\s+|->|→/iu';
 
     /** Words that are operators or labels rather than parts of a unit. */
-    private const KEYWORDS = ['of', 'on', 'off', 'at', 'each', 'plus', 'minus', 'times', 'x', 'divided', 'by', 'and'];
+    private const KEYWORDS = ['of', 'on', 'off', 'at', 'each', 'plus', 'minus', 'times', 'x', 'divided', 'multiplied', 'by', 'and', 'for'];
 
     /** @var array<string, array{int, bool}> operator => [precedence, right associative] */
     private const BINARY = [
         '+' => [10, false], 'plus' => [10, false], 'and' => [10, false],
         '-' => [10, false], 'minus' => [10, false],
-        '*' => [20, false], '×' => [20, false], '·' => [20, false], '⋅' => [20, false], 'times' => [20, false], 'x' => [20, false], 'at' => [20, false], '@' => [20, false],
+        '*' => [20, false], '×' => [20, false], '·' => [20, false], '⋅' => [20, false], 'times' => [20, false], 'x' => [20, false], 'at' => [20, false], '@' => [20, false], 'multiplied' => [20, false], 'for' => [20, false],
         '/' => [20, false], '÷' => [20, false], 'divided' => [20, false],
         'of' => [25, false], 'on' => [25, false], 'off' => [25, false],
         '^' => [30, true],
@@ -309,6 +309,14 @@ final class Evaluator
             $isKnown = isset(self::BINARY[$word]) || isset($this->context->variables[$token->text])
                 || in_array($word, ['prev', 'ans', 'above', 'sum', 'total', 'average', 'avg', 'pi', 'π'], true);
 
+            // "for" only multiplies between two amounts ("60 W for 3 h"); in "$1200 for rent" it's part of a label.
+            if ($word === 'for') {
+                $previous = $kept === [] ? null : $kept[array_key_last($kept)];
+                $next = $tokens[$index + 1] ?? null;
+                $isKnown = $previous !== null && ($previous->is(Token::NUMBER) || $previous->is(Token::OPERATOR, ')') || isset($this->context->variables[$previous->text]))
+                    && $next !== null && ($next->is(Token::NUMBER) || $next->is(Token::OPERATOR, '(') || isset($this->context->variables[$next->text]));
+            }
+
             if ($isFunction || $isKnown) {
                 $kept[] = $token;
             } elseif ($this->strict && ! in_array($word, self::FILLERS, true)) {
@@ -336,7 +344,7 @@ final class Evaluator
 
             $this->position++;
 
-            if ($operator === 'divided' && ($this->tokens[$this->position] ?? null)?->text === 'by') {
+            if (($operator === 'divided' || $operator === 'multiplied') && ($this->tokens[$this->position] ?? null)?->text === 'by') {
                 $this->position++;
             }
 
@@ -473,7 +481,9 @@ final class Evaluator
         return match ($operator) {
             '+', 'plus', 'and' => $this->add($a, $b, 1),
             '-', 'minus' => $this->add($a, $b, -1),
-            '*', '×', '·', '⋅', 'times', 'x', 'at', '@' => $this->multiply($a, $b),
+            '*', '×', '·', '⋅', 'times', 'x', 'at', '@', 'multiplied' => $this->multiply($a, $b),
+            // "60 W for 3 h", "$120/hr for 42 hours". Only over a duration: "3 coffees for $12" isn't 36 coffees.
+            'for' => $b->dimension() === Dimension::Time ? $this->multiply($a, $b) : throw ParseException::cannotParse($operator, 'expression', '"for" must be followed by a duration'),
             '/', '÷', 'divided' => $this->isRatio($b) && ! $this->isRatio($a) ? $a->dividedBy($this->scalar($b)) : $a->dividedBy($b),
             'of' => $this->isRatio($a) ? $b->multipliedBy($this->scalar($a)) : $this->multiply($a, $b),
             'on' => $b->multipliedBy(BigRational::one()->plus($this->scalar($a))),

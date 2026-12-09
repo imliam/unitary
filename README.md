@@ -140,6 +140,19 @@ convert('€30/day in €/month');
 convert('80 kmph in m/s');
 ```
 
+You may also ask a question:
+
+```php
+convert('how many cm in 5 ft?');                  // 152.4 cm
+convert("what's 5 kg in lb");                     // 11.023113109243879036 lb
+convert('5 kg is how many lb');                   // 11.023113109243879036 lb
+convert('how many seconds are there in a day');   // 86400 s
+convert('convert 5 kg to lb, please');            // 11.023113109243879036 lb
+convert('how long to drive 100 km at 50 km/h');   // 2 h
+```
+
+Questions are read in English, whatever the locale.
+
 ### Other Languages
 
 `Quantity::parse` accepts a locale, so you may read quantities written the way people write them in that language:
@@ -585,7 +598,11 @@ Unitary::evaluate('(5 ft + 30 cm) × 2 in m');                    // 3.648 m
 Unitary::evaluate('1/2 cup of flour + 2 tbsp of butter in g');   // 88.25 g
 Unitary::evaluate('$55 - 10%');                                  // 49.5 USD
 Unitary::evaluate('50 is what % of 200');                        // 25%
+Unitary::evaluate('60 W for 3 h in kWh');                        // 0.18 kWh
+Unitary::evaluate('twice 5 kg');                                 // 10 kg
 ```
+
+Operators may be written as words: `plus`, `minus`, `times`, `multiplied by`, `divided by` and `per`. `twice`, `double`, `triple` and `quadruple` multiply what follows them. `for` multiplies only by a duration, so `$120/hr for 42 hours` is 5,040 USD, but in `$1200 for rent` it's part of the label.
 
 The calculator supports `+ − × ÷ ^`, parentheses, and the functions `round`, `floor`, `ceil`, `abs`, `min`, `max` and `sqrt`. Functions take quantities as well as numbers, and may be nested:
 
@@ -946,6 +963,61 @@ Pass a `usage` to show the units your user's region uses. For example, this show
 
 The region comes from the app locale. If your locale is a bare language like `en`, set `UNITARY_REGION` in your `.env` file.
 
+### Livewire
+
+Livewire components may hold quantities in public properties. Unitary registers a synthesizer automatically when Livewire is installed:
+
+```php
+use Unitary\Quantity;
+
+class EditParcel extends Component
+{
+    public ?Quantity $weight = null;
+}
+```
+
+You may bind the property to a text input with `wire:model`. The input shows the quantity as text, like `5 kg`, and reads whatever the user types back, in the app's locale:
+
+```blade
+<input wire:model.blur="weight">
+
+@error('weight') <span>{{ $message }}</span> @enderror
+```
+
+If the text comes back unchanged, Unitary restores the exact quantity, so values like a third of a metre don't lose precision. A bare number like `7` is read in the unit the property already held.
+
+If the text isn't a quantity, or is a different kind of quantity than the property held, the property keeps its last value and an error is added under its name. Use `wire:model.blur` or `wire:model` rather than `wire:model.live`, so half-typed text like `5 f` isn't read before the user finishes.
+
+### Filament
+
+Unitary includes a form field, a table column and an infolist entry for Filament 4 and 5. `QuantityInput` is a text input that accepts anything `convert` understands, and validates it with the `quantity` rule:
+
+```php
+use Unitary\Laravel\Filament\QuantityInput;
+
+QuantityInput::make('weight')
+    ->dimension(Dimension::Mass)
+    ->min('1 g')
+    ->max('30 kg')
+    ->unit('kg')          // the unit a bare number is in
+    ->convertTo('kg');    // the unit to save in
+```
+
+The field saves a `Quantity`, so pair it with an `AsQuantity` cast on the model. It fills itself from the record, including `withUnit` attributes, which a record's `attributesToArray` leaves out. Input is read in the app's locale. To read it in another locale, call `inputLocale('en')`.
+
+`QuantityColumn` and `QuantityEntry` take the same options as the `@quantity` directive:
+
+```php
+use Unitary\Laravel\Filament\QuantityColumn;
+use Unitary\Laravel\Filament\QuantityEntry;
+
+QuantityColumn::make('weight')->decimals(2)->displayUnit('lb')->sortable();
+
+QuantityEntry::make('distance')->decimals(0)->usage('road')->unitDisplay('long');
+```
+
+On a model that uses the `HasQuantities` trait, `sortable` sorts with `orderByQuantity`, so `withUnit` columns sort by their value.
+
 ## The Command Line
 
 Unitary includes a command line tool:
@@ -955,6 +1027,13 @@ vendor/bin/unitary "5 ft 11 in to cm"                  # 180.34 cm
 vendor/bin/unitary "£23 in USD" --rates=frankfurter    # $30.56
 vendor/bin/unitary "1 cup of flour in g" --json
 vendor/bin/unitary eval budget.txt
+```
+
+To get an answer in several units, list them with commas or `and`:
+
+```bash
+vendor/bin/unitary "1.8 m in feet and inches"          # 5 ft 10.87 in
+vendor/bin/unitary "100000 s in h, min and s"          # 27 h 46 min 40 s
 ```
 
 To list the units in a dimension, use the `units` command:

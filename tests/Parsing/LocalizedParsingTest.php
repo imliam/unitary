@@ -13,6 +13,15 @@ it('reads quantities written the way a locale writes them', function (string $in
 })->with([
     'German decimal comma' => ['1,5 kg', 'de', '1.5 kg'],
     'German grouping' => ['1.234,5 m', 'de', '1,234.5 m'],
+    'Swiss German grouping' => ['1’234.5 m', 'de_CH', '1,234.5 m'],
+    'Indian grouping' => ['12,34,567 m', 'en_IN', '1,234,567 m'],
+    'Mexican Spanish decimal point' => ['1.234 km', 'es_MX', '1.234 km'],
+    'a locale written with a hyphen' => ['1,5 kg', 'de-AT', '1.5 kg'],
+]);
+
+it('reads unit names written the way a locale writes them', function (string $input, string $locale, string $expected) {
+    expect(Quantity::parse($input, $locale)->format())->toBe($expected);
+})->with([
     'German unit names' => ['1,5 Kilogramm', 'de', '1.5 kg'],
     'German feet and inches' => ['5 Fuß 10 Zoll', 'de', '70 in'],
     'German "and"' => ['5 Fuß und 10 Zoll', 'de', '70 in'],
@@ -20,7 +29,6 @@ it('reads quantities written the way a locale writes them', function (string $in
     'German temperature' => ['21 Grad Celsius', 'de', '21 °C'],
     'French grouping with a narrow space' => ["1\u{202F}234,5 mètres", 'fr', '1,234.5 m'],
     'French "and"' => ['5 pieds et 10 pouces', 'fr', '70 in'],
-    'Swiss German grouping' => ['1’234.5 m', 'de_CH', '1,234.5 m'],
     'Polish plural forms' => ['178 centymetrów', 'pl', '178 cm'],
     'Polish grammatical case' => ['2,5 litra', 'pl', '2.5 L'],
     'Russian' => ['5 футов 10 дюймов', 'ru', '70 in'],
@@ -29,8 +37,7 @@ it('reads quantities written the way a locale writes them', function (string $in
     'Arabic digits and separators' => ['١٢٫٥ كيلوغرام', 'ar', '12.5 kg'],
     'Japanese' => ['5 フィート', 'ja', '5 ft'],
     'Chinese' => ['178 厘米', 'zh', '178 cm'],
-    'a locale written with a hyphen' => ['1,5 kg', 'de-AT', '1.5 kg'],
-]);
+])->skip(! extension_loaded('intl'), 'Needs the intl extension.');
 
 it('still reads English with a locale', function (string $input, string $locale, string $expected) {
     expect(Quantity::parse($input, $locale)->format())->toBe($expected);
@@ -87,13 +94,13 @@ it('knows unit names in other languages', function (string $name, string $locale
     ['ポンド', 'ja', 'lb'],
     'a name that means two units' => ['m', 'de', null],
     'not a unit' => ['Banane', 'de', null],
-]);
+])->skip(! extension_loaded('intl'), 'Needs the intl extension.');
 
 it('knows the locale’s word for "and"', function () {
     expect(LocalizedUnitNames::conjunctions('de'))->toBe(['und'])
         ->and(LocalizedUnitNames::conjunctions('fr'))->toBe(['et'])
         ->and(LocalizedUnitNames::conjunctions('ja'))->toBe([]);
-});
+})->skip(! extension_loaded('intl'), 'Needs the intl extension.');
 
 it('reads numbers written as words in the locale’s language', function (string $input, string $locale, string $expected) {
     expect(Quantity::parse($input, $locale)->format())->toBe($expected);
@@ -107,7 +114,7 @@ it('reads numbers written as words in the locale’s language', function (string
     'Russian' => ['две тысячи один метр', 'ru', '2,001 m'],
     'Chinese, written without a space' => ['五英尺', 'zh', '5 ft'],
     'Japanese, written without a space' => ['二千一メートル', 'ja', '2,001 m'],
-]);
+])->skip(! extension_loaded('intl'), 'Needs the intl extension.');
 
 it('reads the locale’s idioms for halves, quarters and dozens', function (string $input, string $locale, string $expected) {
     expect(Quantity::parse($input, $locale)->format(2))->toBe($expected);
@@ -129,7 +136,7 @@ it('reads the locale’s idioms for halves, quarters and dozens', function (stri
     ['duas horas e meia', 'pt', '2.50 h'],
     ['tweeënhalf uur', 'nl', '2.50 h'],
     ['anderhalf uur', 'nl', '1.50 h'],
-]);
+])->skip(! extension_loaded('intl'), 'Needs the intl extension.');
 
 it('still reads English number words with a locale', function () {
     expect(Quantity::parse('a dozen kg', 'de')->format())->toBe('12 kg')
@@ -145,7 +152,7 @@ it('doesn’t read the start of a longer word as a number', function () {
     // "Dreieck" (triangle) starts with "drei" (three).
     expect(LocalizedNumberWords::normalize('ein Dreieck', 'de'))->toBe('1 Dreieck')
         ->and(LocalizedNumberWords::normalize('Dreieck', 'de'))->toBe('Dreieck');
-});
+})->skip(! extension_loaded('intl'), 'Needs the intl extension.');
 
 it('reads the locale’s numerals before its number words, so they aren’t read twice', function () {
     expect(Quantity::parse('1.255 kg', 'de')->format())->toBe('1,255 kg')

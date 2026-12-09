@@ -85,6 +85,9 @@ it('infers precise types from literals and unit maths', function (int $line, str
     [73, 'Unitary\Quantity<Unitary\Units\Length::Inch>'],
     [75, 'Unitary\Quantity<Unitary\Units\Mass::Kilogram>|null'],
     [76, 'Unitary\Quantity<Unitary\Units\Length::Mile>|null'],
+    // Questions are read as conversions.
+    [86, 'Unitary\Quantity<Unitary\Units\Length::Centimeter>'],
+    [87, 'Unitary\Quantity<Unitary\Units\Mass::Pound>'],
 ])->group('phpstan');
 
 it('reports unit mistakes at analysis time', function (int $line, string $message) {
@@ -113,6 +116,7 @@ it('reports unit mistakes at analysis time', function (int $line, string $messag
     [83, 'Unitary: Cannot compare length (m) with time (s).'],
     [84, 'Unitary: Unable to parse "5 florbs" as a quantity: unknown unit "florbs".'],
     [85, 'Unitary: Cannot compare length (m) with mass (kg).'],
+    [88, 'Unitary: Cannot convert kg (mass) to m (length).'],
 ])->group('phpstan');
 
 it('reports a non-finite number with a unit', function () {
