@@ -72,10 +72,11 @@ final class LocalizedNumbers
             return $text;
         }
 
-        // Swiss "1’234.5" is often typed with a plain apostrophe: "1'234.5".
+        // Swiss "1’234.5" is often typed with a plain apostrophe: "1'234.5". ICU 78 and
+        // later give the plain apostrophe as the separator, and earlier versions the curly one.
         $groupings = match (true) {
             self::isSpace($grouping) => mb_str_split(self::SPACES),
-            $grouping === '’' => ['’', "'"],
+            $grouping === '’', $grouping === "'" => ['’', "'"],
             default => [$grouping],
         };
 

@@ -149,7 +149,7 @@ final class ColorParser
 
         $number = (float) $matches[1];
 
-        return isset($matches[2]) && $matches[2] === '%' ? $number / 100 * $percentScale : $number;
+        return ($matches[2] ?? '') === '%' ? $number / 100 * $percentScale : $number;
     }
 
     private static function hue(string $token): float

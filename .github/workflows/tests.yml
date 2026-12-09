@@ -12,24 +12,17 @@ concurrency:
 
 jobs:
   tests:
-    name: PHP ${{ matrix.php }}, Laravel ${{ matrix.laravel }} (${{ matrix.dependencies }})
+    name: PHP ${{ matrix.php }} (${{ matrix.dependencies }})
     runs-on: ubuntu-latest
 
+    # brick/math 1 needs Laravel 13: Laravel 11 and 12 pin brick/math below 1.0.
     strategy:
       fail-fast: false
       matrix:
-        php: ['8.2', '8.3', '8.4', '8.5']
-        laravel: ['11', '12', '13']
+        php: ['8.3', '8.4', '8.5']
         dependencies: [highest]
-        exclude:
-          - php: '8.2'
-            laravel: '13'
         include:
-          - php: '8.2'
-            laravel: '11'
-            dependencies: lowest
           - php: '8.3'
-            laravel: '13'
             dependencies: lowest
 
     steps:
@@ -42,14 +35,13 @@ jobs:
           ini-values: memory_limit=-1
           coverage: none
 
-      - name: Pin the Laravel version
-        run: composer require --dev "laravel/framework:^${{ matrix.laravel }}.0" --no-update --no-interaction
+      - name: Install the legacy timezone names
+        run: sudo apt-get install -y --no-install-recommends tzdata-legacy
 
       - name: Install dependencies
         uses: ramsey/composer-install@v3
         with:
           dependency-versions: ${{ matrix.dependencies }}
-          composer-options: --with-all-dependencies
 
       - name: Run tests
         run: vendor/bin/pest
@@ -67,6 +59,9 @@ jobs:
           extensions: :intl, pdo_sqlite
           ini-values: memory_limit=-1
           coverage: none
+
+      - name: Install the legacy timezone names
+        run: sudo apt-get install -y --no-install-recommends tzdata-legacy
 
       # Filament needs intl, so its tests are skipped here.
       - name: Remove Filament

@@ -34,7 +34,7 @@
         "filament/infolists": "^4.0 || ^5.0",
         "filament/tables": "^4.0 || ^5.0",
         "livewire/livewire": "^3.6 || ^4.0",
-        "orchestra/testbench": "^9.0 || ^10.0 || ^11.3",
+        "orchestra/testbench": "^11.3",
         "pestphp/pest": "^3.0 || ^4.0",
         "phpstan/phpstan": "^2.0",
         "psr/http-client": "^1.0",

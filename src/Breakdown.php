@@ -48,7 +48,7 @@ final readonly class Breakdown implements JsonSerializable, Stringable
         if ($units === []) {
             $defaults = self::DEFAULTS[$quantity->dimension()->value] ?? throw new InvalidArgumentException(sprintf('Pass the units to break %s down into', $quantity->dimension()->label()));
             $system = UnitSystem::of($quantity->unit()) ?? UnitSystem::Metric;
-            $units = array_map(fn (string $symbol) => $registry->resolve($symbol, $quantity->dimension()), $defaults['*'] ?? $defaults[$system->value] ?? []);
+            $units = array_map(fn (string $symbol) => $registry->resolve($symbol, $quantity->dimension()), $defaults[isset($defaults['*']) ? '*' : $system->value] ?? []);
         }
 
         foreach ($units as $unit) {

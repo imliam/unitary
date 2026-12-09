@@ -115,6 +115,9 @@ final class LocalizedNumberWords
     /** @var array<string, array<string, array{float|int, int}|null>> locale => text => ICU's reading */
     private static array $parsed = [];
 
+    /** Whether NumberFormatter::parse() gives the position in bytes rather than characters. */
+    private static ?bool $positionInBytes = null;
+
     public static function normalize(string $text, string $locale): string
     {
         $language = strtolower(explode('_', str_replace('-', '_', $locale))[0]);
@@ -312,10 +315,37 @@ final class LocalizedNumberWords
             self::$parsed[$locale] = [];
         }
 
+        [$value, $position] = self::parseWithPosition($formatter, $text);
+
+        if ($value === false) {
+            return self::$parsed[$locale][$text] = null;
+        }
+
+        $length = self::positionInBytes() ? mb_strlen(substr($text, 0, $position)) : $position;
+
+        return self::$parsed[$locale][$text] = [$value, $length];
+    }
+
+    /**
+     * ICU's reading of the text, and the position it stopped at as this PHP build gives it.
+     *
+     * @return array{float|int|false, int}
+     */
+    private static function parseWithPosition(NumberFormatter $formatter, string $text): array
+    {
         $position = 0;
         $value = $formatter->parse($text, NumberFormatter::TYPE_DOUBLE, $position);
 
-        return self::$parsed[$locale][$text] = $value === false ? null : [$value, (int) $position];
+        return [$value, $position];
+    }
+
+    /**
+     * Some PHP builds give NumberFormatter::parse()'s position in bytes and others in
+     * characters, so it's checked once against a number word that takes three bytes.
+     */
+    private static function positionInBytes(): bool
+    {
+        return self::$positionInBytes ??= self::parseWithPosition(new NumberFormatter('zh', NumberFormatter::SPELLOUT), '五')[1] === 3;
     }
 
     /**
