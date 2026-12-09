@@ -76,7 +76,8 @@ jobs:
         uses: ramsey/composer-install@v3
 
       - name: Check intl is missing
-        run: php -r 'exit(extension_loaded("intl") ? 1 : 0);'
+        run: |
+          php -r 'exit(extension_loaded("intl") ? 1 : 0);'
 
       - name: Run tests
         run: vendor/bin/pest
