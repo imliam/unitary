@@ -17,7 +17,7 @@ function firstError(array $data, array $rules): ?string
 }
 
 it('validates quantities with rule objects', function (mixed $value, ?string $error) {
-    $rule = new QuantityRule(Dimension::Mass)->min('1 g')->max('30 kg');
+    $rule = (new QuantityRule(Dimension::Mass))->min('1 g')->max('30 kg');
 
     expect(firstError(['weight' => $value], ['weight' => $rule]))->toBe($error);
 })->with([

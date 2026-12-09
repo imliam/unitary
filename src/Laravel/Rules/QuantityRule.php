@@ -20,7 +20,7 @@ use Unitary\Unitary;
 /**
  * Validates freeform quantity input:
  *
- *     new QuantityRule(Dimension::Mass)->min('1 g')->max('30 kg')
+ *     (new QuantityRule(Dimension::Mass))->min('1 g')->max('30 kg')
  *     'weight' => 'quantity:mass,min:1g,max:30kg'
  *     'weight' => 'quantity:mass,max:1,000 kg'
  *
